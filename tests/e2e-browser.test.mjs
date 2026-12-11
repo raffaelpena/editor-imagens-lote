@@ -664,6 +664,18 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
   });
 
   test('7. Desktop UI supports List/Grid view toggle and full project lifecycle (create, open, rename, duplicate, delete with confirmation)', async () => {
+    // Wait for async IndexedDB hydration to complete
+    const storageMode = await evaluate(`new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const check = () => {
+        if (document.body.dataset.storageReady) return resolve(document.body.dataset.storageReady);
+        if (Date.now() - t0 > 5000) return reject(new Error('Storage hydration timeout'));
+        setTimeout(check, 40);
+      };
+      check();
+    })`);
+    assert.equal(storageMode, 'indexeddb');
+
     // 1. Toggle Grid / List view
     const gridOk = await evaluate(`(() => {
       document.getElementById('btnViewGrid').click();
@@ -680,7 +692,7 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
       const input = document.getElementById('projectNameInput');
       input.value = 'Lote Produtos A';
       document.getElementById('btnConfirmProjectModal').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 150));
       return {
         activeName: document.getElementById('activeProjectName').textContent,
         status: document.getElementById('projectStatusBadge').textContent,
@@ -689,7 +701,7 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
       };
     })()`);
     assert.equal(afterCreate1.activeName, 'Lote Produtos A');
-    assert.equal(afterCreate1.status, 'Salvo na sessão');
+    assert.equal(afterCreate1.status, 'Salvo no navegador');
     assert.equal(afterCreate1.navCount, '1');
     assert.ok(afterCreate1.recentText.includes('Lote Produtos A'));
 
@@ -699,7 +711,7 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
       document.getElementById('projectNameInput').value = 'Projeto Em Branco';
       document.getElementById('optCopyCurrentConfig').checked = false;
       document.getElementById('btnConfirmProjectModal').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 150));
       return {
         activeName: document.getElementById('activeProjectName').textContent,
         fromValue: document.getElementById('fromList').value,
@@ -717,7 +729,7 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
       const items = Array.from(document.querySelectorAll('[data-recent-open]'));
       const projA = items.find((b) => b.textContent.includes('Lote Produtos A'));
       projA.click();
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 150));
       return {
         activeName: document.getElementById('activeProjectName').textContent,
         fromValue: document.getElementById('fromList').value,
@@ -734,26 +746,24 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
     assert.equal(afterReopen.format, 'image/webp');
     assert.equal(afterReopen.mode, 'pad');
 
-    // 5. Switch to Projects view, rename active project, duplicate, and delete with confirmation modal
+    // 5. Switch to Projects view, rename active project, and delete blank project with confirmation modal
     const afterManage = await evaluate(`(async () => {
       document.getElementById('navProjects').click();
       const projectsVisible = !document.getElementById('viewProjects').classList.contains('hidden');
 
-      // Rename "Lote Produtos A" -> "Lote Produtos Renomeado"
       const cards = Array.from(document.querySelectorAll('.project-card'));
       const cardA = cards.find((c) => c.textContent.includes('Lote Produtos A'));
       cardA.querySelector('[data-project-action="rename"]').click();
       document.getElementById('projectNameInput').value = 'Lote Produtos Renomeado';
       document.getElementById('btnConfirmProjectModal').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 150));
 
-      // Delete "Projeto Em Branco" via explicit confirmation modal
       const cards2 = Array.from(document.querySelectorAll('.project-card'));
       const cardBlank = cards2.find((c) => c.textContent.includes('Projeto Em Branco'));
       cardBlank.querySelector('[data-project-action="delete"]').click();
       const modalOpen = document.getElementById('deleteProjectModal').classList.contains('open');
       document.getElementById('btnConfirmDeleteProject').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 150));
 
       return {
         projectsVisible,
@@ -772,7 +782,170 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
     assert.ok(!afterManage.gridText.includes('Projeto Em Branco'));
   });
 
-  test('8. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
+  test('8. IndexedDB persists projects, active project, unsaved edits and isolation across real F5 page reload', async () => {
+    // Create a second isolated project with different rules & resize settings, then re-open Project 1 and make an unsaved edit
+    await evaluate(`(async () => {
+      document.getElementById('btnNewProjectTop').click();
+      document.getElementById('projectNameInput').value = 'Projeto Isolado B';
+      document.getElementById('optCopyCurrentConfig').checked = false;
+      document.getElementById('btnConfirmProjectModal').click();
+      await new Promise((r) => setTimeout(r, 150));
+
+      const from = document.getElementById('fromList');
+      const to = document.getElementById('toList');
+      from.value = 'COD-B1';
+      to.value = 'NOVO-B1';
+      from.dispatchEvent(new Event('input', { bubbles: true }));
+      const w = document.getElementById('targetWidth');
+      w.value = '800';
+      w.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('btnSaveProject').click();
+      await new Promise((r) => setTimeout(r, 150));
+
+      // Switch back to Project 1 and make an UNSAVED width edit (320 -> 640)
+      const items = Array.from(document.querySelectorAll('[data-recent-open]'));
+      items.find((b) => b.textContent.includes('Lote Produtos Renomeado')).click();
+      await new Promise((r) => setTimeout(r, 150));
+      w.value = '640';
+      w.dispatchEvent(new Event('input', { bubbles: true }));
+      // Wait for debounced draft auto-save (120ms)
+      await new Promise((r) => setTimeout(r, 250));
+    })()`);
+
+    // Real F5 reload!
+    const reloaded = new Promise((resolve) => cdp.on('Page.loadEventFired', resolve));
+    await cdp.send('Page.reload', {}, sessionId);
+    await reloaded;
+
+    const afterReload = await evaluate(`new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const check = () => {
+        if (document.body.dataset.storageReady) {
+          return resolve({
+            storageReady: document.body.dataset.storageReady,
+            navCount: document.getElementById('navProjectsCount').textContent,
+            activeName: document.getElementById('activeProjectName').textContent,
+            status: document.getElementById('projectStatusBadge').textContent,
+            width: document.getElementById('targetWidth').value,
+            fromValue: document.getElementById('fromList').value,
+            recentText: document.getElementById('recentProjectsList').textContent,
+          });
+        }
+        if (Date.now() - t0 > 5000) return reject(new Error('Reload hydration timeout'));
+        setTimeout(check, 40);
+      };
+      check();
+    })`);
+
+    assert.equal(afterReload.storageReady, 'indexeddb');
+    assert.equal(afterReload.navCount, '2');
+    assert.equal(afterReload.activeName, 'Lote Produtos Renomeado');
+    assert.equal(afterReload.status, 'Alterações não salvas');
+    assert.equal(afterReload.width, '640');
+    assert.equal(afterReload.fromValue, '004636-1\n004637-0\n7891242457058');
+    assert.ok(afterReload.recentText.includes('Projeto Isolado B'));
+
+    // Re-opening Projeto Isolado B confirms strict data isolation after F5
+    const isolatedB = await evaluate(`(async () => {
+      const items = Array.from(document.querySelectorAll('[data-recent-open]'));
+      items.find((b) => b.textContent.includes('Projeto Isolado B')).click();
+      await new Promise((r) => setTimeout(r, 150));
+      return {
+        activeName: document.getElementById('activeProjectName').textContent,
+        status: document.getElementById('projectStatusBadge').textContent,
+        fromValue: document.getElementById('fromList').value,
+        width: document.getElementById('targetWidth').value,
+      };
+    })()`);
+    assert.equal(isolatedB.activeName, 'Projeto Isolado B');
+    assert.equal(isolatedB.status, 'Salvo no navegador');
+    assert.equal(isolatedB.fromValue, 'COD-B1');
+    assert.equal(isolatedB.width, '800');
+  });
+
+  test('9. Real Chrome IndexedDB upgrades v1 database to v2 preserving legacy project data', async () => {
+    // Reset DB and seed a real v1 EditorImagensDB with legacy imageCountSnapshot field
+    await evaluate(`new Promise((resolve, reject) => {
+      const delReq = indexedDB.deleteDatabase('EditorImagensDB');
+      delReq.onerror = () => reject(delReq.error);
+      delReq.onsuccess = () => {
+        const openV1 = indexedDB.open('EditorImagensDB', 1);
+        openV1.onupgradeneeded = () => {
+          const db = openV1.result;
+          const ps = db.createObjectStore('projects', { keyPath: 'id' });
+          ps.createIndex('updatedAt', 'updatedAt', { unique: false });
+          db.createObjectStore('app_state', { keyPath: 'key' });
+        };
+        openV1.onerror = () => reject(openV1.error);
+        openV1.onsuccess = () => {
+          const db = openV1.result;
+          const tx = db.transaction(['projects', 'app_state'], 'readwrite');
+          tx.objectStore('projects').put({
+            id: 'chrome-v1-proj',
+            name: 'Migrado Chrome v1',
+            createdAt: '2026-12-10T12:00:00.000Z',
+            updatedAt: '2026-12-10T12:00:00.000Z',
+            fromText: '111111',
+            toText: '222222',
+            imageCountSnapshot: 77,
+            resizeConfig: { enabled: true, mode: 'fit', width: 500, height: 500, format: 'original', quality: 92 },
+          });
+          tx.objectStore('app_state').put({ key: 'workspace', activeProjectId: 'chrome-v1-proj', isDirty: false });
+          tx.oncomplete = () => {
+            db.close();
+            resolve(true);
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      };
+    })`);
+
+    const reloaded = new Promise((resolve) => cdp.on('Page.loadEventFired', resolve));
+    await cdp.send('Page.reload', {}, sessionId);
+    await reloaded;
+
+    const migratedCheck = await evaluate(`new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const check = () => {
+        if (!document.body.dataset.storageReady) {
+          if (Date.now() - t0 > 5000) return reject(new Error('Migration hydration timeout'));
+          return setTimeout(check, 40);
+        }
+        const req = indexedDB.open('EditorImagensDB');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(['projects'], 'readonly');
+          const store = tx.objectStore('projects');
+          const hasNameIdx = store.indexNames.contains('name');
+          const getReq = store.get('chrome-v1-proj');
+          getReq.onsuccess = () => {
+            const rec = getReq.result;
+            const version = db.version;
+            db.close();
+            resolve({
+              version,
+              hasNameIdx,
+              activeName: document.getElementById('activeProjectName').textContent,
+              fromValue: document.getElementById('fromList').value,
+              schemaVersion: rec?.schemaVersion,
+              hasLegacyCount: rec ? ('imageCountSnapshot' in rec) : true,
+            });
+          };
+        };
+      };
+      check();
+    })`);
+
+    assert.equal(migratedCheck.version, 2);
+    assert.equal(migratedCheck.hasNameIdx, true);
+    assert.equal(migratedCheck.activeName, 'Migrado Chrome v1');
+    assert.equal(migratedCheck.fromValue, '111111');
+    assert.equal(migratedCheck.schemaVersion, 2);
+    assert.equal(migratedCheck.hasLegacyCount, false);
+  });
+
+  test('10. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
     assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join('; ')}`);
     assert.deepEqual(pageExceptions, [], `Uncaught exceptions detected: ${pageExceptions.join('; ')}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join('; ')}`);

@@ -27,5 +27,8 @@ jobs:
       - name: Run project management unit tests
         run: node --test tests/projects.test.mjs
 
+      - name: Run IndexedDB persistence and migration tests
+        run: node --test tests/idb.test.mjs
+
       - name: Run real browser E2E tests (Headless Chrome)
         run: node --test tests/e2e-browser.test.mjs
