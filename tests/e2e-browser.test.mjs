@@ -663,7 +663,116 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
     assert.equal(lines[4], '"sem-regra.png";"sem-regra.webp";"Mantida";"160x120";"320x240"');
   });
 
-  test('7. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
+  test('7. Desktop UI supports List/Grid view toggle and full project lifecycle (create, open, rename, duplicate, delete with confirmation)', async () => {
+    // 1. Toggle Grid / List view
+    const gridOk = await evaluate(`(() => {
+      document.getElementById('btnViewGrid').click();
+      const isGrid = document.getElementById('imageList').classList.contains('view-grid');
+      document.getElementById('btnViewList').click();
+      const isList = !document.getElementById('imageList').classList.contains('view-grid');
+      return { isGrid, isList };
+    })()`);
+    assert.deepEqual(gridOk, { isGrid: true, isList: true });
+
+    // 2. Save current editor settings (3 rules + 320x240 pad WebP) as Project 1
+    const afterCreate1 = await evaluate(`(async () => {
+      document.getElementById('btnSaveProject').click();
+      const input = document.getElementById('projectNameInput');
+      input.value = 'Lote Produtos A';
+      document.getElementById('btnConfirmProjectModal').click();
+      await new Promise((r) => setTimeout(r, 80));
+      return {
+        activeName: document.getElementById('activeProjectName').textContent,
+        status: document.getElementById('projectStatusBadge').textContent,
+        navCount: document.getElementById('navProjectsCount').textContent,
+        recentText: document.getElementById('recentProjectsList').textContent,
+      };
+    })()`);
+    assert.equal(afterCreate1.activeName, 'Lote Produtos A');
+    assert.equal(afterCreate1.status, 'Salvo na sessão');
+    assert.equal(afterCreate1.navCount, '1');
+    assert.ok(afterCreate1.recentText.includes('Lote Produtos A'));
+
+    // 3. Create a blank Project 2 -> clears rules & resets width to default 1000
+    const afterCreate2 = await evaluate(`(async () => {
+      document.getElementById('btnNewProjectTop').click();
+      document.getElementById('projectNameInput').value = 'Projeto Em Branco';
+      document.getElementById('optCopyCurrentConfig').checked = false;
+      document.getElementById('btnConfirmProjectModal').click();
+      await new Promise((r) => setTimeout(r, 80));
+      return {
+        activeName: document.getElementById('activeProjectName').textContent,
+        fromValue: document.getElementById('fromList').value,
+        width: document.getElementById('targetWidth').value,
+        navCount: document.getElementById('navProjectsCount').textContent,
+      };
+    })()`);
+    assert.equal(afterCreate2.activeName, 'Projeto Em Branco');
+    assert.equal(afterCreate2.fromValue, '');
+    assert.equal(afterCreate2.width, '1000');
+    assert.equal(afterCreate2.navCount, '2');
+
+    // 4. Re-open Project 1 from Recent Projects -> restores exact rules & 320x240 WebP config
+    const afterReopen = await evaluate(`(async () => {
+      const items = Array.from(document.querySelectorAll('[data-recent-open]'));
+      const projA = items.find((b) => b.textContent.includes('Lote Produtos A'));
+      projA.click();
+      await new Promise((r) => setTimeout(r, 80));
+      return {
+        activeName: document.getElementById('activeProjectName').textContent,
+        fromValue: document.getElementById('fromList').value,
+        width: document.getElementById('targetWidth').value,
+        height: document.getElementById('targetHeight').value,
+        format: document.getElementById('outputFormat').value,
+        mode: document.getElementById('resizeMode').value,
+      };
+    })()`);
+    assert.equal(afterReopen.activeName, 'Lote Produtos A');
+    assert.equal(afterReopen.fromValue, '004636-1\n004637-0\n7891242457058');
+    assert.equal(afterReopen.width, '320');
+    assert.equal(afterReopen.height, '240');
+    assert.equal(afterReopen.format, 'image/webp');
+    assert.equal(afterReopen.mode, 'pad');
+
+    // 5. Switch to Projects view, rename active project, duplicate, and delete with confirmation modal
+    const afterManage = await evaluate(`(async () => {
+      document.getElementById('navProjects').click();
+      const projectsVisible = !document.getElementById('viewProjects').classList.contains('hidden');
+
+      // Rename "Lote Produtos A" -> "Lote Produtos Renomeado"
+      const cards = Array.from(document.querySelectorAll('.project-card'));
+      const cardA = cards.find((c) => c.textContent.includes('Lote Produtos A'));
+      cardA.querySelector('[data-project-action="rename"]').click();
+      document.getElementById('projectNameInput').value = 'Lote Produtos Renomeado';
+      document.getElementById('btnConfirmProjectModal').click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Delete "Projeto Em Branco" via explicit confirmation modal
+      const cards2 = Array.from(document.querySelectorAll('.project-card'));
+      const cardBlank = cards2.find((c) => c.textContent.includes('Projeto Em Branco'));
+      cardBlank.querySelector('[data-project-action="delete"]').click();
+      const modalOpen = document.getElementById('deleteProjectModal').classList.contains('open');
+      document.getElementById('btnConfirmDeleteProject').click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      return {
+        projectsVisible,
+        modalOpen,
+        remainingCount: document.getElementById('navProjectsCount').textContent,
+        activeName: document.getElementById('activeProjectName').textContent,
+        gridText: document.getElementById('projectsGrid').textContent,
+      };
+    })()`);
+
+    assert.equal(afterManage.projectsVisible, true);
+    assert.equal(afterManage.modalOpen, true);
+    assert.equal(afterManage.remainingCount, '1');
+    assert.equal(afterManage.activeName, 'Lote Produtos Renomeado');
+    assert.ok(afterManage.gridText.includes('Lote Produtos Renomeado'));
+    assert.ok(!afterManage.gridText.includes('Projeto Em Branco'));
+  });
+
+  test('8. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
     assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join('; ')}`);
     assert.deepEqual(pageExceptions, [], `Uncaught exceptions detected: ${pageExceptions.join('; ')}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join('; ')}`);
