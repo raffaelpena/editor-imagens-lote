@@ -7,328 +7,423 @@
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
 <body>
-  <!-- Header -->
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
+  <div class="app-shell">
+    <!-- Mobile Sidebar Backdrop -->
+    <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+
+    <!-- LEFT SIDEBAR: Navigation & Recent Projects -->
+    <aside class="sidebar" id="appSidebar" aria-label="Navegação principal">
+      <div class="sidebar-brand">
         <div class="brand-icon" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
             <circle cx="8.5" cy="8.5" r="1.5"></circle>
             <polyline points="21 15 16 10 5 21"></polyline>
           </svg>
         </div>
-        <div>
-          <h1>Renomear &amp; Redimensionar Imagens em Lote</h1>
-          <p>Troque nomes usando lista De &rarr; Para e ajuste a resolução de várias imagens de uma vez</p>
+        <div class="sidebar-brand-text">
+          <strong>Editor em Lote</strong>
+          <span>Processamento local</span>
         </div>
       </div>
-      <div class="topbar-badges">
-        <span class="pill local">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-          100% Offline no Navegador
+
+      <nav class="sidebar-section">
+        <div class="sidebar-label">Navegação</div>
+        <button type="button" class="nav-item active" id="navEditor" data-view="editor">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+          <span>Editor em Lote</span>
+        </button>
+        <button type="button" class="nav-item" id="navProjects" data-view="projects">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Projetos</span>
+          <span class="nav-count" id="navProjectsCount">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section sidebar-recent">
+        <div class="sidebar-section-head">
+          <span class="sidebar-label" style="margin:0;">Projetos Recentes</span>
+          <button type="button" class="btn btn-ghost btn-xs" id="btnSidebarNewProject" title="Criar novo projeto">+ Novo</button>
+        </div>
+        <div class="recent-list" id="recentProjectsList">
+          <div class="recent-empty">Nenhum projeto criado nesta sessão.</div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span class="pill local" style="width:100%; justify-content:center;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          100% Local no Navegador
         </span>
-        <span class="pill" id="headerSummary">0 regras &bull; 0 imagens</span>
       </div>
-    </div>
-  </header>
+    </aside>
 
-  <main class="container">
-    <!-- LEFT COLUMN: Rules + Resize Settings -->
-    <div class="stack">
-      <!-- STEP 1: Rename List -->
-      <section class="card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <span class="step-badge">1</span>
-            <h2 class="card-title">Lista de Nomes (De &rarr; Para)</h2>
-          </div>
-          <div class="segmented" role="tablist">
-            <button type="button" id="tabSideBySide" class="active" role="tab">Lado a Lado</button>
-            <button type="button" id="tabExcelPaste" role="tab">Colar do Excel</button>
+    <!-- MAIN CONTENT SHELL -->
+    <div class="app-main">
+      <!-- Workspace Top Header -->
+      <header class="workspace-bar">
+        <div class="workspace-bar-left">
+          <button type="button" class="btn btn-secondary btn-sm mobile-only" id="btnToggleSidebar" aria-label="Abrir menu">
+            &#9776;
+          </button>
+          <div class="active-project-group">
+            <span class="active-project-label">Projeto:</span>
+            <h1 class="active-project-name" id="activeProjectName">Sessão sem projeto</h1>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="btnRenameActiveProject" title="Renomear projeto ativo">&#9998;</button>
+            <span class="badge badge-gray" id="projectStatusBadge">Rascunho local</span>
           </div>
         </div>
 
-        <div class="card-body">
-          <!-- Mode A: Two columns side-by-side -->
-          <div id="modeSideBySide">
-            <div class="dual-columns">
-              <div>
-                <div class="field-label">
-                  <span>Nomes Atuais (De)</span>
-                  <span class="sub" id="leftCount">0 linhas</span>
+        <div class="workspace-bar-right">
+          <span class="pill" id="headerSummary">0 regras &bull; 0 imagens</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnSaveProject">Salvar Projeto</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnNewProjectTop">+ Novo Projeto</button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: BATCH IMAGE EDITOR -->
+      <main class="view-container" id="viewEditor">
+        <div class="editor-layout">
+          <!-- PRIMARY WORKSPACE: Import, Image List/Grid, Export -->
+          <section class="card workspace-panel">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge">1</span>
+                <h2 class="card-title">Imagens &amp; Exportação</h2>
+              </div>
+              <div class="workspace-header-actions">
+                <div class="segmented" role="group" aria-label="Modo de visualização">
+                  <button type="button" id="btnViewList" class="active" title="Visualização em lista">Lista</button>
+                  <button type="button" id="btnViewGrid" title="Visualização em grade">Grade</button>
                 </div>
-                <textarea
-                  id="fromList"
-                  class="code-area"
-                  spellcheck="false"
-                  placeholder="7891242457058&#10;7891242457041&#10;7891242211308"
-                ></textarea>
+                <button type="button" class="btn btn-danger-ghost btn-sm hidden" id="btnClearImages">Limpar todas</button>
               </div>
+            </div>
 
-              <div class="col-arrow" title="Trocar para">&rarr;</div>
-
-              <div>
-                <div class="field-label">
-                  <span>Novos Nomes (Para)</span>
-                  <span class="sub" id="rightCount">0 linhas</span>
+            <div class="card-body dropzone-wrap">
+              <!-- Dropzone -->
+              <div class="dropzone" id="dropzone">
+                <div class="dropzone-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                  </svg>
                 </div>
-                <textarea
-                  id="toList"
-                  class="code-area"
-                  spellcheck="false"
-                  placeholder="004636-1&#10;004637-0&#10;004638-8"
-                ></textarea>
+                <div class="dropzone-copy">
+                  <h3>Arraste e solte suas imagens aqui</h3>
+                  <p>Suporta JPG, PNG, WebP, GIF, BMP &bull; Processe lotes direto no navegador</p>
+                </div>
+                <div class="dropzone-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnPickFiles">Selecionar Imagens</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnPickFolder">Selecionar Pasta</button>
+                </div>
+                <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
+                <input type="file" id="folderInput" accept="image/*" webkitdirectory multiple class="hidden" />
               </div>
             </div>
-            <div class="hint-box">
-              <span>&#128161;</span>
-              <span><strong>Dica:</strong> Você pode colar uma coluna em cada caixa <strong>ou</strong> copiar as 2 colunas juntas do Excel e colar direto na caixa da esquerda — elas serão separadas automaticamente!</span>
-            </div>
-          </div>
 
-          <!-- Mode B: Single box Excel paste -->
-          <div id="modeExcelPaste" class="hidden">
-            <div class="field-label">
-              <span>Cole direto do Excel / Planilha (Atual [Tab ou espaço] Novo)</span>
-              <span class="sub" id="combinedCount">0 pares</span>
-            </div>
-            <textarea
-              id="combinedList"
-              class="code-area"
-              spellcheck="false"
-              placeholder="7891242457058&#9;004636-1&#10;7891242457041&#9;004637-0&#10;7891242211308&#9;004638-8"
-            ></textarea>
-            <div class="hint-box">
-              <span>&#128203;</span>
-              <span>Aceita separação por <strong>Tab (Excel)</strong>, <strong>espaços</strong>, <strong>ponto e vírgula (;)</strong>, <strong>vírgula (,)</strong> ou <strong>-&gt;</strong>. Espaços extras são limpos automaticamente.</span>
-            </div>
-          </div>
-
-          <!-- Rules status & quick actions -->
-          <div class="rules-bar">
-            <div class="rules-stats" id="rulesStats">
-              <span class="badge badge-gray">Nenhuma regra carregada</span>
-            </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary btn-sm" id="btnSwapCols" title="Inverter Nomes Atuais e Novos Nomes">&#8644; Inverter</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnLoadSample">Exemplo</button>
-              <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearList">Limpar</button>
-            </div>
-          </div>
-
-          <!-- Matching options -->
-          <div class="options-list">
-            <label class="check-row">
-              <input type="checkbox" id="optIgnoreExt" checked />
-              <span>Ignorar extensão quando a lista tiver <code>.jpg/.png</code> (nomes sem extensão sempre funcionam)</span>
-            </label>
-            <label class="check-row">
-              <input type="checkbox" id="optPartialMatch" />
-              <span>Substituir mesmo se houver texto antes/depois (ex: <code>7891242457058_frente.jpg</code> &rarr; <code>004636-1_frente.jpg</code>)</span>
-            </label>
-            <label class="check-row">
-              <input type="checkbox" id="optOnlyMatched" />
-              <span>Exportar <strong>somente</strong> as imagens encontradas na lista</span>
-            </label>
-          </div>
-        </div>
-      </section>
-
-      <!-- STEP 2: Resolution & Format -->
-      <section class="card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <span class="step-badge">2</span>
-            <h2 class="card-title">Resolução &amp; Formato</h2>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="optEnableResize" checked />
-            <span>Redimensionar</span>
-          </label>
-        </div>
-
-        <div class="card-body">
-          <div id="resizeControls">
-            <div class="field-label"><span>Atalhos de resolução</span></div>
-            <div class="presets" id="presetContainer">
-              <button type="button" class="preset-chip" data-w="500" data-h="500" data-mode="pad">500&times;500</button>
-              <button type="button" class="preset-chip" data-w="800" data-h="800" data-mode="pad">800&times;800</button>
-              <button type="button" class="preset-chip active" data-w="1000" data-h="1000" data-mode="fit">1000&times;1000</button>
-              <button type="button" class="preset-chip" data-w="1200" data-h="1200" data-mode="pad">1200&times;1200</button>
-              <button type="button" class="preset-chip" data-w="1920" data-h="1080" data-mode="fit">1920&times;1080</button>
-              <button type="button" class="preset-chip" data-scale="50" data-mode="percent">50%</button>
-            </div>
-
-            <div class="form-grid">
-              <div class="form-group full">
-                <label for="resizeMode">Modo de redimensionamento</label>
-                <select id="resizeMode">
-                  <option value="fit">Manter proporção (Ajustar dentro de L &times; A)</option>
-                  <option value="pad">Tamanho exato com fundo (Ideal p/ E-commerce quadrado)</option>
-                  <option value="cover">Cortar para preencher tamanho exato (Cover)</option>
-                  <option value="stretch">Esticar para tamanho exato (Ignora proporção)</option>
-                  <option value="percent">Escala por porcentagem (%)</option>
-                </select>
+            <!-- Filter & Search Bar -->
+            <div class="images-toolbar">
+              <div class="filter-group" id="filterGroup">
+                <button type="button" class="filter-btn active" data-filter="all">Todas (<span id="cntAll">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="matched">Renomeadas (<span id="cntMatched">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="unmatched">Sem regra (<span id="cntUnmatched">0</span>)</button>
               </div>
+              <input type="text" id="searchInput" class="search-input" placeholder="Filtrar por nome..." />
+            </div>
 
-              <div class="form-group" id="widthGroup">
-                <label for="targetWidth">Largura (px)</label>
-                <input type="number" id="targetWidth" min="1" max="15000" value="1000" placeholder="Auto" />
+            <!-- Reverse-match smart suggestion banner -->
+            <div id="swapSuggestionBanner" class="swap-banner hidden">
+              <span id="swapSuggestionText"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnQuickSwap">&#8644; Inverter colunas agora</button>
+            </div>
+
+            <!-- Image List / Grid -->
+            <div class="image-list" id="imageList">
+              <div class="empty-state">
+                Nenhuma imagem carregada ainda.<br />
+                Adicione suas fotos acima e configure as regras <strong>De &rarr; Para</strong> ou resolução no painel de ferramentas ao lado.
               </div>
+            </div>
 
-              <div class="form-group" id="heightGroup">
-                <label for="targetHeight">Altura (px)</label>
-                <input type="number" id="targetHeight" min="1" max="15000" value="1000" placeholder="Auto" />
-              </div>
-
-              <div class="form-group full hidden" id="percentGroup">
-                <label for="targetPercent">Escala (%)</label>
-                <div class="range-row">
-                  <input type="range" id="targetPercent" min="5" max="300" step="5" value="50" />
-                  <span class="range-value" id="percentValue">50%</span>
+            <!-- Export Footer -->
+            <div class="export-footer">
+              <div class="progress-wrap" id="progressWrap">
+                <div class="progress-text">
+                  <span id="progressLabel">Processando imagens...</span>
+                  <span id="progressPct">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="progressFill"></div>
                 </div>
               </div>
 
-              <div class="form-group full hidden" id="padOptionsGroup">
-                <label>Fundo e Margem (para modo tamanho exato com fundo)</label>
-                <div class="color-row">
-                  <input type="color" id="bgColor" value="#ffffff" title="Cor de fundo" />
-                  <label class="check-row" style="margin:0;">
-                    <input type="checkbox" id="optTransparentBg" />
-                    <span>Fundo transparente (PNG/WebP)</span>
+              <div class="export-summary" id="exportSummary">
+                Adicione imagens para habilitar o download.
+              </div>
+
+              <div class="export-actions">
+                <button type="button" class="btn btn-secondary" id="btnExportCsv" disabled title="Baixar planilha com De -> Para das imagens">
+                  Relatório CSV
+                </button>
+                <button type="button" class="btn btn-primary btn-lg" id="btnDownloadZip" disabled>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                  </svg>
+                  Processar e Baixar ZIP
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- RIGHT TOOLS PANEL: Rename Rules + Resolution & Format -->
+          <div class="tools-panel">
+            <!-- TOOL 1: Rename List -->
+            <section class="card">
+              <div class="card-header">
+                <div class="card-title-group">
+                  <span class="step-badge">2</span>
+                  <h2 class="card-title">Lista de Nomes (De &rarr; Para)</h2>
+                </div>
+                <div class="segmented" role="tablist">
+                  <button type="button" id="tabSideBySide" class="active" role="tab">Lado a Lado</button>
+                  <button type="button" id="tabExcelPaste" role="tab">Colar do Excel</button>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <!-- Mode A: Two columns side-by-side -->
+                <div id="modeSideBySide">
+                  <div class="dual-columns">
+                    <div>
+                      <div class="field-label">
+                        <span>Nomes Atuais (De)</span>
+                        <span class="sub" id="leftCount">0 linhas</span>
+                      </div>
+                      <textarea
+                        id="fromList"
+                        class="code-area"
+                        spellcheck="false"
+                        placeholder="7891242457058&#10;7891242457041&#10;7891242211308"
+                      ></textarea>
+                    </div>
+
+                    <div class="col-arrow" title="Trocar para">&rarr;</div>
+
+                    <div>
+                      <div class="field-label">
+                        <span>Novos Nomes (Para)</span>
+                        <span class="sub" id="rightCount">0 linhas</span>
+                      </div>
+                      <textarea
+                        id="toList"
+                        class="code-area"
+                        spellcheck="false"
+                        placeholder="004636-1&#10;004637-0&#10;004638-8"
+                      ></textarea>
+                    </div>
+                  </div>
+                  <div class="hint-box">
+                    <span>&#128161;</span>
+                    <span><strong>Dica:</strong> Cole uma coluna em cada caixa ou copie as 2 colunas juntas do Excel e cole na caixa da esquerda para separar automaticamente.</span>
+                  </div>
+                </div>
+
+                <!-- Mode B: Single box Excel paste -->
+                <div id="modeExcelPaste" class="hidden">
+                  <div class="field-label">
+                    <span>Cole direto do Excel / Planilha (Atual [Tab ou espaço] Novo)</span>
+                    <span class="sub" id="combinedCount">0 pares</span>
+                  </div>
+                  <textarea
+                    id="combinedList"
+                    class="code-area"
+                    spellcheck="false"
+                    placeholder="7891242457058&#9;004636-1&#10;7891242457041&#9;004637-0&#10;7891242211308&#9;004638-8"
+                  ></textarea>
+                  <div class="hint-box">
+                    <span>&#128203;</span>
+                    <span>Aceita <strong>Tab (Excel)</strong>, <strong>espaços</strong>, <strong>;</strong>, <strong>,</strong> ou <strong>-&gt;</strong>. Espaços extras são limpos automaticamente.</span>
+                  </div>
+                </div>
+
+                <!-- Rules status & quick actions -->
+                <div class="rules-bar">
+                  <div class="rules-stats" id="rulesStats">
+                    <span class="badge badge-gray">Nenhuma regra carregada</span>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnSwapCols" title="Inverter Nomes Atuais e Novos Nomes">&#8644; Inverter</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnLoadSample">Exemplo</button>
+                    <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearList">Limpar</button>
+                  </div>
+                </div>
+
+                <!-- Matching options -->
+                <div class="options-list">
+                  <label class="check-row">
+                    <input type="checkbox" id="optIgnoreExt" checked />
+                    <span>Ignorar extensão quando a lista tiver <code>.jpg/.png</code> (nomes sem extensão sempre funcionam)</span>
+                  </label>
+                  <label class="check-row">
+                    <input type="checkbox" id="optPartialMatch" />
+                    <span>Substituir mesmo se houver texto antes/depois (ex: <code>7891242457058_frente.jpg</code> &rarr; <code>004636-1_frente.jpg</code>)</span>
+                  </label>
+                  <label class="check-row">
+                    <input type="checkbox" id="optOnlyMatched" />
+                    <span>Exportar <strong>somente</strong> as imagens encontradas na lista</span>
                   </label>
                 </div>
-                <div class="range-row" style="margin-top:6px;">
-                  <span style="font-size:0.78rem; color:var(--text-muted); min-width:95px;">Margem interna:</span>
-                  <input type="range" id="padMargin" min="0" max="25" step="1" value="0" />
-                  <span class="range-value" id="padMarginValue">0%</span>
-                </div>
               </div>
+            </section>
 
-              <div class="form-group full" id="noUpscaleGroup">
-                <label class="check-row">
-                  <input type="checkbox" id="optNoUpscale" />
-                  <span>Não ampliar imagens que já forem menores que o tamanho escolhido</span>
+            <!-- TOOL 2: Resolution & Format -->
+            <section class="card">
+              <div class="card-header">
+                <div class="card-title-group">
+                  <span class="step-badge">3</span>
+                  <h2 class="card-title">Resolução &amp; Formato</h2>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="optEnableResize" checked />
+                  <span>Redimensionar</span>
                 </label>
               </div>
+
+              <div class="card-body">
+                <div id="resizeControls">
+                  <div class="field-label"><span>Atalhos de resolução</span></div>
+                  <div class="presets" id="presetContainer">
+                    <button type="button" class="preset-chip" data-w="500" data-h="500" data-mode="pad">500&times;500</button>
+                    <button type="button" class="preset-chip" data-w="800" data-h="800" data-mode="pad">800&times;800</button>
+                    <button type="button" class="preset-chip active" data-w="1000" data-h="1000" data-mode="fit">1000&times;1000</button>
+                    <button type="button" class="preset-chip" data-w="1200" data-h="1200" data-mode="pad">1200&times;1200</button>
+                    <button type="button" class="preset-chip" data-w="1920" data-h="1080" data-mode="fit">1920&times;1080</button>
+                    <button type="button" class="preset-chip" data-scale="50" data-mode="percent">50%</button>
+                  </div>
+
+                  <div class="form-grid">
+                    <div class="form-group full">
+                      <label for="resizeMode">Modo de redimensionamento</label>
+                      <select id="resizeMode">
+                        <option value="fit">Manter proporção (Ajustar dentro de L &times; A)</option>
+                        <option value="pad">Tamanho exato com fundo (Ideal p/ E-commerce quadrado)</option>
+                        <option value="cover">Cortar para preencher tamanho exato (Cover)</option>
+                        <option value="stretch">Esticar para tamanho exato (Ignora proporção)</option>
+                        <option value="percent">Escala por porcentagem (%)</option>
+                      </select>
+                    </div>
+
+                    <div class="form-group" id="widthGroup">
+                      <label for="targetWidth">Largura (px)</label>
+                      <input type="number" id="targetWidth" min="1" max="15000" value="1000" placeholder="Auto" />
+                    </div>
+
+                    <div class="form-group" id="heightGroup">
+                      <label for="targetHeight">Altura (px)</label>
+                      <input type="number" id="targetHeight" min="1" max="15000" value="1000" placeholder="Auto" />
+                    </div>
+
+                    <div class="form-group full hidden" id="percentGroup">
+                      <label for="targetPercent">Escala (%)</label>
+                      <div class="range-row">
+                        <input type="range" id="targetPercent" min="5" max="300" step="5" value="50" />
+                        <span class="range-value" id="percentValue">50%</span>
+                      </div>
+                    </div>
+
+                    <div class="form-group full hidden" id="padOptionsGroup">
+                      <label>Fundo e Margem (para modo tamanho exato com fundo)</label>
+                      <div class="color-row">
+                        <input type="color" id="bgColor" value="#ffffff" title="Cor de fundo" />
+                        <label class="check-row" style="margin:0;">
+                          <input type="checkbox" id="optTransparentBg" />
+                          <span>Fundo transparente (PNG/WebP)</span>
+                        </label>
+                      </div>
+                      <div class="range-row" style="margin-top:6px;">
+                        <span style="font-size:0.78rem; color:var(--text-muted); min-width:95px;">Margem interna:</span>
+                        <input type="range" id="padMargin" min="0" max="25" step="1" value="0" />
+                        <span class="range-value" id="padMarginValue">0%</span>
+                      </div>
+                    </div>
+
+                    <div class="form-group full" id="noUpscaleGroup">
+                      <label class="check-row">
+                        <input type="checkbox" id="optNoUpscale" />
+                        <span>Não ampliar imagens que já forem menores que o tamanho escolhido</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="options-list">
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="outputFormat">Formato de saída</label>
+                      <select id="outputFormat">
+                        <option value="original">Manter formato original</option>
+                        <option value="image/jpeg">JPG (.jpg)</option>
+                        <option value="image/png">PNG (.png)</option>
+                        <option value="image/webp">WebP (.webp)</option>
+                      </select>
+                    </div>
+
+                    <div class="form-group" id="qualityGroup">
+                      <label for="outputQuality">Qualidade (JPG / WebP)</label>
+                      <div class="range-row" style="padding-top:6px;">
+                        <input type="range" id="outputQuality" min="30" max="100" step="1" value="92" />
+                        <span class="range-value" id="qualityValue">92%</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <!-- VIEW 2: PROJECTS MANAGEMENT -->
+      <section class="view-container hidden" id="viewProjects" aria-label="Projetos locais">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2 class="card-title">Projetos Locais</h2>
+              <span class="badge badge-blue" id="projectsTotalBadge">0 projetos</span>
+            </div>
+            <div class="projects-toolbar-actions">
+              <input type="text" id="projectSearchInput" class="search-input" placeholder="Buscar projeto..." />
+              <button type="button" class="btn btn-primary btn-sm" id="btnNewProjectView">+ Novo Projeto</button>
             </div>
           </div>
 
-          <div class="options-list">
-            <div class="form-grid">
-              <div class="form-group">
-                <label for="outputFormat">Formato de saída</label>
-                <select id="outputFormat">
-                  <option value="original">Manter formato original</option>
-                  <option value="image/jpeg">JPG (.jpg)</option>
-                  <option value="image/png">PNG (.png)</option>
-                  <option value="image/webp">WebP (.webp)</option>
-                </select>
-              </div>
+          <div class="card-body">
+            <div class="info-banner" id="sessionPersistenceNotice">
+              <span>&#8505;&#65039;</span>
+              <span><strong>Subetapa 2.1 (Sessão atual):</strong> os projetos são gerenciados em memória para validação funcional e visual. A gravação definitiva em <strong>IndexedDB</strong> (recuperação após <code>F5</code>) será conectada na <strong>Subetapa 2.2</strong>.</span>
+            </div>
 
-              <div class="form-group" id="qualityGroup">
-                <label for="outputQuality">Qualidade (JPG / WebP)</label>
-                <div class="range-row" style="padding-top:6px;">
-                  <input type="range" id="outputQuality" min="30" max="100" step="1" value="92" />
-                  <span class="range-value" id="qualityValue">92%</span>
-                </div>
+            <div class="projects-grid" id="projectsGrid">
+              <div class="empty-state">
+                Nenhum projeto salvo ainda.<br />
+                Crie um projeto para organizar suas listas <strong>De &rarr; Para</strong> e padrões de redimensionamento.
               </div>
             </div>
           </div>
         </div>
       </section>
     </div>
-
-    <!-- RIGHT COLUMN: Images & Export -->
-    <section class="card">
-      <div class="card-header">
-        <div class="card-title-group">
-          <span class="step-badge">3</span>
-          <h2 class="card-title">Imagens Selecionadas &amp; Pré-visualização</h2>
-        </div>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <button type="button" class="btn btn-danger-ghost btn-sm hidden" id="btnClearImages">Limpar todas</button>
-        </div>
-      </div>
-
-      <div class="card-body">
-        <!-- Dropzone -->
-        <div class="dropzone" id="dropzone">
-          <div class="dropzone-icon">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="17 8 12 3 7 8"></polyline>
-              <line x1="12" y1="3" x2="12" y2="15"></line>
-            </svg>
-          </div>
-          <h3>Arraste e solte suas imagens aqui</h3>
-          <p>Suporta JPG, PNG, WebP, GIF, BMP &bull; Processe dezenas ou centenas de fotos de uma vez</p>
-          <div class="dropzone-actions">
-            <button type="button" class="btn btn-primary" id="btnPickFiles">Selecionar Imagens</button>
-            <button type="button" class="btn btn-secondary" id="btnPickFolder">Selecionar Pasta</button>
-          </div>
-          <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
-          <input type="file" id="folderInput" accept="image/*" webkitdirectory multiple class="hidden" />
-        </div>
-      </div>
-
-      <!-- Filter & Search Bar -->
-      <div class="images-toolbar">
-        <div class="filter-group" id="filterGroup">
-          <button type="button" class="filter-btn active" data-filter="all">Todas (<span id="cntAll">0</span>)</button>
-          <button type="button" class="filter-btn" data-filter="matched">Renomeadas (<span id="cntMatched">0</span>)</button>
-          <button type="button" class="filter-btn" data-filter="unmatched">Sem regra (<span id="cntUnmatched">0</span>)</button>
-        </div>
-        <input type="text" id="searchInput" class="search-input" placeholder="Filtrar por nome..." />
-      </div>
-
-      <!-- Reverse-match smart suggestion banner -->
-      <div id="swapSuggestionBanner" class="hidden" style="margin:12px 20px 0; padding:10px 14px; border-radius:8px; background:var(--warning-soft); border:1px solid #fde68a; color:#92400e; font-size:0.82rem; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-        <span id="swapSuggestionText"></span>
-        <button type="button" class="btn btn-secondary btn-sm" id="btnQuickSwap">&#8644; Inverter colunas agora</button>
-      </div>
-
-      <!-- Image List -->
-      <div class="image-list" id="imageList">
-        <div class="empty-state">
-          Nenhuma imagem carregada ainda.<br />
-          Adicione suas fotos acima e cole sua lista <strong>De &rarr; Para</strong> ao lado para ver a prévia instantânea.
-        </div>
-      </div>
-
-      <!-- Export Footer -->
-      <div class="export-footer">
-        <div class="progress-wrap" id="progressWrap">
-          <div class="progress-text">
-            <span id="progressLabel">Processando imagens...</span>
-            <span id="progressPct">0%</span>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="progressFill"></div>
-          </div>
-        </div>
-
-        <div style="font-size:0.84rem; color:var(--text-muted);" id="exportSummary">
-          Adicione imagens para habilitar o download.
-        </div>
-
-        <div style="display:flex; gap:10px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary" id="btnExportCsv" disabled title="Baixar planilha com De -> Para das imagens">
-            Relatório CSV
-          </button>
-          <button type="button" class="btn btn-primary btn-lg" id="btnDownloadZip" disabled>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            Processar e Baixar ZIP
-          </button>
-        </div>
-      </div>
-    </section>
-  </main>
+  </div>
 
   <!-- Preview Modal -->
   <div class="modal-backdrop" id="previewModal">
@@ -343,6 +438,51 @@
       <div class="modal-footer">
         <span id="modalMeta"></span>
         <button type="button" class="btn btn-primary btn-sm" id="btnModalDownload">Baixar esta imagem</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Rename Project Modal -->
+  <div class="modal-backdrop" id="projectModal">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <strong id="projectModalTitle">Novo Projeto</strong>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseProjectModal">&#10005;</button>
+      </div>
+      <form id="projectModalForm" class="modal-form">
+        <div class="form-group">
+          <label for="projectNameInput">Nome do projeto</label>
+          <input type="text" id="projectNameInput" maxlength="80" placeholder="Ex.: Lote Bebidas 1000x1000" required />
+          <span class="field-error hidden" id="projectNameError"></span>
+        </div>
+        <div class="form-group" id="projectCopyCurrentWrap">
+          <label class="check-row">
+            <input type="checkbox" id="optCopyCurrentConfig" />
+            <span>Copiar regras e configurações de resolução atuais para o novo projeto</span>
+          </label>
+        </div>
+        <div class="modal-form-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelProjectModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="btnConfirmProjectModal">Criar Projeto</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Project Confirmation Modal -->
+  <div class="modal-backdrop" id="deleteProjectModal">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <strong>Excluir Projeto</strong>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseDeleteModal">&#10005;</button>
+      </div>
+      <div class="modal-form">
+        <p id="deleteProjectMessage" style="font-size:0.9rem; color:var(--text);"></p>
+        <p style="font-size:0.8rem; color:var(--text-muted);">Esta ação remove o projeto selecionado e não pode ser desfeita.</p>
+        <div class="modal-form-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelDeleteProject">Cancelar</button>
+          <button type="button" class="btn btn-danger" id="btnConfirmDeleteProject">Excluir Projeto</button>
+        </div>
       </div>
     </div>
   </div>

@@ -1,5 +1,5 @@
-// Main UI controller for the batch image editor
-// Preserves 100% of original behavior while delegating pure logic to src/core/*
+// Main UI controller — Substage 2.1 (Desktop layout + Project management + List/Grid view)
+// Preserves 100% of core batch-editing algorithms in src/core/*
 
 import {
   SAMPLE_RULES,
@@ -19,25 +19,86 @@ import {
 } from './core/image-processor.js';
 import { buildZipBlob, deduplicateName } from './core/zip-builder.js';
 import { buildCsvReport, formatBytes, escapeHtml } from './core/csv-exporter.js';
+import {
+  MemoryProjectRepository,
+  createDefaultProjectSnapshot,
+  formatProjectSummary,
+  validateProjectName,
+} from './core/projects.js';
 
 // ============================================================
-// STATE
+// REPOSITORY & STATE
 // ============================================================
+const projectRepo = new MemoryProjectRepository();
+
 const state = {
+  activeView: 'editor', // 'editor' | 'projects'
+  viewMode: 'list',     // 'list' | 'grid'
   inputMode: 'sideBySide', // 'sideBySide' | 'excel'
-  rules: [], // [{ from: '7891242457058', to: '004636-1' }]
-  images: [], // [{ id, file, url, name, size, width, height, customName: null }]
+  rules: [],
+  images: [],
   filter: 'all',
   search: '',
   previewItemId: null,
+
+  // Project management state
+  projects: [],
+  activeProjectId: null,
+  isDirty: false,
+  projectSearch: '',
+  projectModalMode: 'create', // 'create' | 'rename'
+  projectModalTargetId: null,
+  deleteTargetId: null,
 };
 
 let nextId = 1;
+let isHydratingProject = false;
 
 // ============================================================
 // DOM ELEMENTS
 // ============================================================
 const el = {
+  // Navigation & desktop shell
+  appSidebar: document.getElementById('appSidebar'),
+  sidebarBackdrop: document.getElementById('sidebarBackdrop'),
+  btnToggleSidebar: document.getElementById('btnToggleSidebar'),
+  navEditor: document.getElementById('navEditor'),
+  navProjects: document.getElementById('navProjects'),
+  navProjectsCount: document.getElementById('navProjectsCount'),
+  btnSidebarNewProject: document.getElementById('btnSidebarNewProject'),
+  recentProjectsList: document.getElementById('recentProjectsList'),
+  activeProjectName: document.getElementById('activeProjectName'),
+  btnRenameActiveProject: document.getElementById('btnRenameActiveProject'),
+  projectStatusBadge: document.getElementById('projectStatusBadge'),
+  btnSaveProject: document.getElementById('btnSaveProject'),
+  btnNewProjectTop: document.getElementById('btnNewProjectTop'),
+  viewEditor: document.getElementById('viewEditor'),
+  viewProjects: document.getElementById('viewProjects'),
+  btnViewList: document.getElementById('btnViewList'),
+  btnViewGrid: document.getElementById('btnViewGrid'),
+
+  // Projects view & modals
+  projectsTotalBadge: document.getElementById('projectsTotalBadge'),
+  projectSearchInput: document.getElementById('projectSearchInput'),
+  btnNewProjectView: document.getElementById('btnNewProjectView'),
+  projectsGrid: document.getElementById('projectsGrid'),
+  projectModal: document.getElementById('projectModal'),
+  projectModalTitle: document.getElementById('projectModalTitle'),
+  projectModalForm: document.getElementById('projectModalForm'),
+  projectNameInput: document.getElementById('projectNameInput'),
+  projectNameError: document.getElementById('projectNameError'),
+  projectCopyCurrentWrap: document.getElementById('projectCopyCurrentWrap'),
+  optCopyCurrentConfig: document.getElementById('optCopyCurrentConfig'),
+  btnCloseProjectModal: document.getElementById('btnCloseProjectModal'),
+  btnCancelProjectModal: document.getElementById('btnCancelProjectModal'),
+  btnConfirmProjectModal: document.getElementById('btnConfirmProjectModal'),
+  deleteProjectModal: document.getElementById('deleteProjectModal'),
+  deleteProjectMessage: document.getElementById('deleteProjectMessage'),
+  btnCloseDeleteModal: document.getElementById('btnCloseDeleteModal'),
+  btnCancelDeleteProject: document.getElementById('btnCancelDeleteProject'),
+  btnConfirmDeleteProject: document.getElementById('btnConfirmDeleteProject'),
+
+  // Existing editor elements (all original IDs preserved)
   headerSummary: document.getElementById('headerSummary'),
   tabSideBySide: document.getElementById('tabSideBySide'),
   tabExcelPaste: document.getElementById('tabExcelPaste'),
@@ -128,7 +189,47 @@ function showToast(msg, type = 'info') {
 }
 
 // ============================================================
-// HELPERS FOR CURRENT UI OPTIONS
+// NAVIGATION & SIDEBAR
+// ============================================================
+function closeMobileSidebar() {
+  el.appSidebar.classList.remove('open');
+  el.sidebarBackdrop.classList.add('hidden');
+}
+
+function setActiveView(view) {
+  state.activeView = view;
+  const isEditor = view === 'editor';
+  el.viewEditor.classList.toggle('hidden', !isEditor);
+  el.viewProjects.classList.toggle('hidden', isEditor);
+  el.navEditor.classList.toggle('active', isEditor);
+  el.navProjects.classList.toggle('active', !isEditor);
+  closeMobileSidebar();
+}
+
+el.navEditor.addEventListener('click', () => setActiveView('editor'));
+el.navProjects.addEventListener('click', () => setActiveView('projects'));
+el.btnToggleSidebar.addEventListener('click', () => {
+  const willOpen = !el.appSidebar.classList.contains('open');
+  el.appSidebar.classList.toggle('open', willOpen);
+  el.sidebarBackdrop.classList.toggle('hidden', !willOpen);
+});
+el.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+
+// List / Grid view toggle
+function setViewMode(mode) {
+  state.viewMode = mode === 'grid' ? 'grid' : 'list';
+  const isGrid = state.viewMode === 'grid';
+  el.btnViewList.classList.toggle('active', !isGrid);
+  el.btnViewGrid.classList.toggle('active', isGrid);
+  el.imageList.classList.toggle('view-grid', isGrid);
+  markProjectDirty();
+}
+
+el.btnViewList.addEventListener('click', () => setViewMode('list'));
+el.btnViewGrid.addEventListener('click', () => setViewMode('grid'));
+
+// ============================================================
+// HELPERS FOR CURRENT UI OPTIONS & PROJECT SNAPSHOTS
 // ============================================================
 function getMatchOptions() {
   return {
@@ -145,7 +246,7 @@ function computeMatch(img) {
 function getResizeConfig() {
   return {
     enabled: el.optEnableResize.checked,
-    mode: el.resizeMode.value, // fit | pad | cover | stretch | percent
+    mode: el.resizeMode.value,
     width: parseInt(el.targetWidth.value, 10) || 0,
     height: parseInt(el.targetHeight.value, 10) || 0,
     percent: parseInt(el.targetPercent.value, 10) || 100,
@@ -157,6 +258,363 @@ function getResizeConfig() {
     quality: (parseInt(el.outputQuality.value, 10) || 92) / 100,
   };
 }
+
+function captureCurrentSnapshot() {
+  return {
+    inputMode: state.inputMode,
+    fromText: el.fromList.value,
+    toText: el.toList.value,
+    matchOptions: {
+      ignoreExt: el.optIgnoreExt.checked,
+      partialMatch: el.optPartialMatch.checked,
+      onlyMatched: el.optOnlyMatched.checked,
+    },
+    resizeConfig: {
+      enabled: el.optEnableResize.checked,
+      mode: el.resizeMode.value,
+      width: parseInt(el.targetWidth.value, 10) || 0,
+      height: parseInt(el.targetHeight.value, 10) || 0,
+      percent: parseInt(el.targetPercent.value, 10) || 50,
+      bgColor: el.bgColor.value || '#ffffff',
+      transparentBg: el.optTransparentBg.checked,
+      padMargin: parseInt(el.padMargin.value, 10) || 0,
+      noUpscale: el.optNoUpscale.checked,
+      format: el.outputFormat.value,
+      quality: parseInt(el.outputQuality.value, 10) || 92,
+    },
+    viewMode: state.viewMode,
+    imageCountSnapshot: state.images.length,
+  };
+}
+
+function applySnapshotToEditor(snapshot) {
+  isHydratingProject = true;
+  try {
+    switchInputMode(snapshot.inputMode || 'sideBySide');
+    el.fromList.value = snapshot.fromText || '';
+    el.toList.value = snapshot.toText || '';
+
+    const mo = snapshot.matchOptions || {};
+    el.optIgnoreExt.checked = mo.ignoreExt ?? true;
+    el.optPartialMatch.checked = mo.partialMatch ?? false;
+    el.optOnlyMatched.checked = mo.onlyMatched ?? false;
+
+    const rc = snapshot.resizeConfig || {};
+    el.optEnableResize.checked = rc.enabled ?? true;
+    el.resizeMode.value = rc.mode || 'fit';
+    el.targetWidth.value = rc.width ? String(rc.width) : '';
+    el.targetHeight.value = rc.height ? String(rc.height) : '';
+    el.targetPercent.value = String(rc.percent ?? 50);
+    el.percentValue.textContent = `${el.targetPercent.value}%`;
+    el.bgColor.value = rc.bgColor || '#ffffff';
+    el.optTransparentBg.checked = rc.transparentBg ?? false;
+    el.padMargin.value = String(rc.padMargin ?? 0);
+    el.padMarginValue.textContent = `${el.padMargin.value}%`;
+    el.optNoUpscale.checked = rc.noUpscale ?? false;
+    el.outputFormat.value = rc.format || 'original';
+    el.outputQuality.value = String(rc.quality ?? 92);
+    el.qualityValue.textContent = `${el.outputQuality.value}%`;
+
+    syncActivePresetFromInputs();
+    setViewMode(snapshot.viewMode || 'list');
+    updateResizeControlsVisibility();
+    parseRulesFromSideBySide();
+  } finally {
+    isHydratingProject = false;
+  }
+}
+
+function markProjectDirty() {
+  if (isHydratingProject) return;
+  if (state.activeProjectId && !state.isDirty) {
+    state.isDirty = true;
+    updateActiveProjectHeader();
+  }
+}
+
+// ============================================================
+// PROJECT MANAGEMENT UI
+// ============================================================
+function formatDatePtBr(iso) {
+  try {
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function updateActiveProjectHeader() {
+  const active = state.projects.find((p) => p.id === state.activeProjectId) || null;
+  if (!active) {
+    el.activeProjectName.textContent = 'Sessão sem projeto';
+    el.btnRenameActiveProject.classList.add('hidden');
+    el.projectStatusBadge.className = 'badge badge-gray';
+    el.projectStatusBadge.textContent = 'Rascunho local';
+    el.btnSaveProject.textContent = 'Salvar Projeto';
+    return;
+  }
+
+  el.activeProjectName.textContent = active.name;
+  el.btnRenameActiveProject.classList.remove('hidden');
+  if (state.isDirty) {
+    el.projectStatusBadge.className = 'badge badge-amber';
+    el.projectStatusBadge.textContent = 'Alterações pendentes';
+  } else {
+    el.projectStatusBadge.className = 'badge badge-green';
+    el.projectStatusBadge.textContent = 'Salvo na sessão';
+  }
+  el.btnSaveProject.textContent = 'Salvar Alterações';
+}
+
+function renderProjectsUi() {
+  const count = state.projects.length;
+  el.navProjectsCount.textContent = String(count);
+  el.projectsTotalBadge.textContent = `${count} ${count === 1 ? 'projeto' : 'projetos'}`;
+  updateActiveProjectHeader();
+
+  // 1. Sidebar recent projects (top 6)
+  if (count === 0) {
+    el.recentProjectsList.innerHTML = `<div class="recent-empty">Nenhum projeto criado nesta sessão.</div>`;
+  } else {
+    const recent = state.projects.slice(0, 6);
+    el.recentProjectsList.innerHTML = recent
+      .map((p) => {
+        const isActive = p.id === state.activeProjectId;
+        return `
+          <button type="button" class="recent-item${isActive ? ' active' : ''}" data-recent-open="${escapeHtml(p.id)}" title="${escapeHtml(p.name)}">
+            <span class="recent-item-name">${escapeHtml(p.name)}</span>
+            <span class="recent-item-meta">${escapeHtml(formatProjectSummary(p))}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  // 2. Projects view grid
+  const query = state.projectSearch.trim().toLowerCase();
+  const visible = query
+    ? state.projects.filter(
+        (p) =>
+          p.name.toLowerCase().includes(query) ||
+          formatProjectSummary(p).toLowerCase().includes(query)
+      )
+    : state.projects;
+
+  if (visible.length === 0) {
+    el.projectsGrid.innerHTML =
+      count === 0
+        ? `<div class="empty-state">Nenhum projeto salvo ainda.<br />Clique em <strong>+ Novo Projeto</strong> para organizar suas regras e padrões de redimensionamento.</div>`
+        : `<div class="empty-state">Nenhum projeto encontrado para "${escapeHtml(state.projectSearch)}".</div>`;
+    return;
+  }
+
+  el.projectsGrid.innerHTML = visible
+    .map((p) => {
+      const isActive = p.id === state.activeProjectId;
+      return `
+        <article class="project-card${isActive ? ' active' : ''}" data-project-id="${escapeHtml(p.id)}">
+          <div class="project-card-head">
+            <h3 class="project-card-title">${escapeHtml(p.name)}</h3>
+            ${isActive ? '<span class="badge badge-blue">Aberto</span>' : ''}
+          </div>
+          <div class="project-card-summary">${escapeHtml(formatProjectSummary(p))}</div>
+          <div class="project-card-date">Atualizado em ${escapeHtml(formatDatePtBr(p.updatedAt))}</div>
+          <div class="project-card-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-project-action="open">Abrir</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-project-action="rename">Renomear</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-project-action="duplicate">Duplicar</button>
+            <button type="button" class="btn btn-danger-ghost btn-xs" data-project-action="delete" style="margin-left:auto;">Excluir</button>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+}
+
+async function refreshProjects() {
+  state.projects = await projectRepo.list();
+  renderProjectsUi();
+}
+
+async function openProjectById(id) {
+  const proj = await projectRepo.get(id);
+  if (!proj) {
+    showToast('Projeto não encontrado.', 'warning');
+    return;
+  }
+  state.activeProjectId = proj.id;
+  state.isDirty = false;
+  applySnapshotToEditor(proj);
+  setActiveView('editor');
+  renderProjectsUi();
+  showToast(`Projeto aberto: ${proj.name}`, 'success');
+}
+
+// Create / Rename modal
+function openCreateProjectModal({ defaultCopyCurrent = false } = {}) {
+  state.projectModalMode = 'create';
+  state.projectModalTargetId = null;
+  el.projectModalTitle.textContent = 'Novo Projeto';
+  el.btnConfirmProjectModal.textContent = 'Criar Projeto';
+  el.projectNameInput.value = `Projeto ${state.projects.length + 1}`;
+  el.projectCopyCurrentWrap.classList.remove('hidden');
+  el.optCopyCurrentConfig.checked = defaultCopyCurrent;
+  el.projectNameError.classList.add('hidden');
+  el.projectModal.classList.add('open');
+  el.projectNameInput.focus();
+  el.projectNameInput.select();
+}
+
+function openRenameProjectModal(projectId) {
+  const proj = state.projects.find((p) => p.id === projectId);
+  if (!proj) return;
+  state.projectModalMode = 'rename';
+  state.projectModalTargetId = proj.id;
+  el.projectModalTitle.textContent = 'Renomear Projeto';
+  el.btnConfirmProjectModal.textContent = 'Salvar Nome';
+  el.projectNameInput.value = proj.name;
+  el.projectCopyCurrentWrap.classList.add('hidden');
+  el.projectNameError.classList.add('hidden');
+  el.projectModal.classList.add('open');
+  el.projectNameInput.focus();
+  el.projectNameInput.select();
+}
+
+function closeProjectModal() {
+  el.projectModal.classList.remove('open');
+  state.projectModalTargetId = null;
+}
+
+el.projectModalForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const check = validateProjectName(el.projectNameInput.value);
+  if (!check.valid) {
+    el.projectNameError.textContent = check.error;
+    el.projectNameError.classList.remove('hidden');
+    return;
+  }
+  el.projectNameError.classList.add('hidden');
+
+  try {
+    if (state.projectModalMode === 'create') {
+      const snapshot = el.optCopyCurrentConfig.checked
+        ? captureCurrentSnapshot()
+        : createDefaultProjectSnapshot();
+      const created = await projectRepo.create({ name: check.name, snapshot });
+      await refreshProjects();
+      state.activeProjectId = created.id;
+      state.isDirty = false;
+      applySnapshotToEditor(created);
+      closeProjectModal();
+      setActiveView('editor');
+      renderProjectsUi();
+      showToast(`Projeto criado: ${created.name}`, 'success');
+    } else if (state.projectModalMode === 'rename' && state.projectModalTargetId) {
+      const renamed = await projectRepo.rename(state.projectModalTargetId, check.name);
+      await refreshProjects();
+      closeProjectModal();
+      showToast(`Projeto renomeado para: ${renamed.name}`, 'success');
+    }
+  } catch (err) {
+    el.projectNameError.textContent = err.message || 'Erro ao salvar projeto.';
+    el.projectNameError.classList.remove('hidden');
+  }
+});
+
+el.btnCloseProjectModal.addEventListener('click', closeProjectModal);
+el.btnCancelProjectModal.addEventListener('click', closeProjectModal);
+el.projectModal.addEventListener('click', (e) => {
+  if (e.target === el.projectModal) closeProjectModal();
+});
+
+// Delete confirmation modal
+function openDeleteProjectModal(projectId) {
+  const proj = state.projects.find((p) => p.id === projectId);
+  if (!proj) return;
+  state.deleteTargetId = proj.id;
+  el.deleteProjectMessage.textContent = `Deseja excluir o projeto "${proj.name}"?`;
+  el.deleteProjectModal.classList.add('open');
+}
+
+function closeDeleteProjectModal() {
+  el.deleteProjectModal.classList.remove('open');
+  state.deleteTargetId = null;
+}
+
+el.btnConfirmDeleteProject.addEventListener('click', async () => {
+  if (!state.deleteTargetId) return;
+  const target = state.projects.find((p) => p.id === state.deleteTargetId);
+  await projectRepo.remove(state.deleteTargetId);
+  if (state.activeProjectId === state.deleteTargetId) {
+    state.activeProjectId = null;
+    state.isDirty = false;
+  }
+  closeDeleteProjectModal();
+  await refreshProjects();
+  if (target) showToast(`Projeto excluído: ${target.name}`, 'info');
+});
+
+el.btnCloseDeleteModal.addEventListener('click', closeDeleteProjectModal);
+el.btnCancelDeleteProject.addEventListener('click', closeDeleteProjectModal);
+el.deleteProjectModal.addEventListener('click', (e) => {
+  if (e.target === el.deleteProjectModal) closeDeleteProjectModal();
+});
+
+// Save active project (or prompt to create one with current settings)
+el.btnSaveProject.addEventListener('click', async () => {
+  if (!state.activeProjectId) {
+    openCreateProjectModal({ defaultCopyCurrent: true });
+    return;
+  }
+  const updated = await projectRepo.update(state.activeProjectId, captureCurrentSnapshot());
+  state.isDirty = false;
+  await refreshProjects();
+  showToast(`Alterações salvas em "${updated.name}".`, 'success');
+});
+
+el.btnNewProjectTop.addEventListener('click', () => openCreateProjectModal({ defaultCopyCurrent: false }));
+el.btnSidebarNewProject.addEventListener('click', () => openCreateProjectModal({ defaultCopyCurrent: false }));
+el.btnNewProjectView.addEventListener('click', () => openCreateProjectModal({ defaultCopyCurrent: false }));
+el.btnRenameActiveProject.addEventListener('click', () => {
+  if (state.activeProjectId) openRenameProjectModal(state.activeProjectId);
+});
+
+el.projectSearchInput.addEventListener('input', () => {
+  state.projectSearch = el.projectSearchInput.value;
+  renderProjectsUi();
+});
+
+el.recentProjectsList.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-recent-open]');
+  if (!btn) return;
+  openProjectById(btn.dataset.recentOpen);
+});
+
+el.projectsGrid.addEventListener('click', async (e) => {
+  const actionBtn = e.target.closest('[data-project-action]');
+  if (!actionBtn) return;
+  const card = e.target.closest('[data-project-id]');
+  if (!card) return;
+  const id = card.dataset.projectId;
+  const action = actionBtn.dataset.projectAction;
+
+  if (action === 'open') {
+    await openProjectById(id);
+  } else if (action === 'rename') {
+    openRenameProjectModal(id);
+  } else if (action === 'duplicate') {
+    const copy = await projectRepo.duplicate(id);
+    await refreshProjects();
+    showToast(`Projeto duplicado: ${copy.name}`, 'success');
+  } else if (action === 'delete') {
+    openDeleteProjectModal(id);
+  }
+});
 
 // ============================================================
 // RULES PARSING & SYNC
@@ -175,6 +633,7 @@ function parseRulesFromSideBySide() {
 
   state.rules = rules;
   updateRulesStats(incompleteCount);
+  markProjectDirty();
   renderImages();
 }
 
@@ -190,6 +649,7 @@ function parseRulesFromCombined() {
 
   state.rules = rules;
   updateRulesStats(invalidCount);
+  markProjectDirty();
   renderImages();
 }
 
@@ -216,7 +676,6 @@ function updateRulesStats(mismatchCount = 0) {
   updateHeaderSummary();
 }
 
-// Smart paste into Left Column: auto-split if user pastes 2-column Excel data
 el.fromList.addEventListener('paste', (e) => {
   const pasted = (e.clipboardData || window.clipboardData).getData('text');
   const validPairs = detectTwoColumnPaste(pasted);
@@ -239,7 +698,6 @@ el.fromList.addEventListener('paste', (e) => {
   showToast(`${validPairs.length} pares separados automaticamente entre as duas colunas!`, 'success');
 });
 
-// Sync scroll between side-by-side textareas
 let isSyncingScroll = false;
 el.fromList.addEventListener('scroll', () => {
   if (isSyncingScroll) return;
@@ -261,6 +719,7 @@ function switchInputMode(mode) {
   el.tabExcelPaste.classList.toggle('active', !isSide);
   el.modeSideBySide.classList.toggle('hidden', !isSide);
   el.modeExcelPaste.classList.toggle('hidden', isSide);
+  markProjectDirty();
 }
 
 el.tabSideBySide.addEventListener('click', () => switchInputMode('sideBySide'));
@@ -398,7 +857,29 @@ function updateResizeControlsVisibility() {
   el.padOptionsGroup.classList.toggle('hidden', !isPad);
   el.noUpscaleGroup.classList.toggle('hidden', !supportsNoUpscale);
 
+  markProjectDirty();
   renderImages();
+}
+
+function clearActivePreset() {
+  el.presetContainer.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
+}
+
+function syncActivePresetFromInputs() {
+  clearActivePreset();
+  const mode = el.resizeMode.value;
+  el.presetContainer.querySelectorAll('.preset-chip').forEach((chip) => {
+    if (chip.dataset.mode !== mode) return;
+    if (mode === 'percent' && chip.dataset.scale === el.targetPercent.value) {
+      chip.classList.add('active');
+    } else if (
+      mode !== 'percent' &&
+      chip.dataset.w === el.targetWidth.value &&
+      chip.dataset.h === el.targetHeight.value
+    ) {
+      chip.classList.add('active');
+    }
+  });
 }
 
 el.optEnableResize.addEventListener('change', updateResizeControlsVisibility);
@@ -410,6 +891,7 @@ el.resizeMode.addEventListener('change', () => {
 [el.targetWidth, el.targetHeight].forEach((input) => {
   input.addEventListener('input', () => {
     clearActivePreset();
+    markProjectDirty();
     renderImages();
   });
 });
@@ -417,16 +899,19 @@ el.resizeMode.addEventListener('change', () => {
 el.targetPercent.addEventListener('input', () => {
   el.percentValue.textContent = `${el.targetPercent.value}%`;
   clearActivePreset();
+  markProjectDirty();
   renderImages();
 });
 
 el.padMargin.addEventListener('input', () => {
   el.padMarginValue.textContent = `${el.padMargin.value}%`;
+  markProjectDirty();
   renderImages();
 });
 
 el.outputQuality.addEventListener('input', () => {
   el.qualityValue.textContent = `${el.outputQuality.value}%`;
+  markProjectDirty();
 });
 
 [
@@ -438,12 +923,11 @@ el.outputQuality.addEventListener('input', () => {
   el.optPartialMatch,
   el.optOnlyMatched,
 ].forEach((ctrl) => {
-  ctrl.addEventListener('change', renderImages);
+  ctrl.addEventListener('change', () => {
+    markProjectDirty();
+    renderImages();
+  });
 });
-
-function clearActivePreset() {
-  el.presetContainer.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
-}
 
 el.presetContainer.addEventListener('click', (e) => {
   const chip = e.target.closest('.preset-chip');
@@ -482,7 +966,7 @@ el.searchInput.addEventListener('input', () => {
 });
 
 // ============================================================
-// RENDER IMAGE LIST
+// RENDER IMAGE LIST / GRID
 // ============================================================
 function updateHeaderSummary() {
   el.headerSummary.textContent = `${state.rules.length} regras • ${state.images.length} imagens`;
@@ -514,7 +998,6 @@ function renderImages() {
   el.btnExportCsv.disabled = exportableCount === 0;
   updateHeaderSummary();
 
-  // Check if swapping columns would match images when current match count is 0
   if (matchedCount === 0 && state.rules.length > 0 && state.images.length > 0) {
     const swappedMatches = countSwappedMatches(state.images, state.rules, getMatchOptions());
     if (swappedMatches > 0) {
@@ -532,7 +1015,7 @@ function renderImages() {
     el.imageList.innerHTML = `
       <div class="empty-state">
         Nenhuma imagem carregada ainda.<br />
-        Adicione suas fotos acima e cole sua lista <strong>De &rarr; Para</strong> ao lado para ver a prévia instantânea.
+        Adicione suas fotos acima e configure as regras <strong>De &rarr; Para</strong> ou resolução no painel de ferramentas ao lado.
       </div>
     `;
     return;
@@ -623,7 +1106,6 @@ function renderImages() {
   el.imageList.appendChild(frag);
 }
 
-// Row delegated events
 el.imageList.addEventListener('click', async (e) => {
   const actionEl = e.target.closest('[data-action]');
   if (!actionEl) return;
@@ -659,7 +1141,7 @@ el.imageList.addEventListener('change', (e) => {
 });
 
 // ============================================================
-// PREVIEW MODAL
+// PREVIEW MODAL & GLOBAL ESCAPE HANDLER
 // ============================================================
 async function openPreviewModal(img) {
   state.previewItemId = img.id;
@@ -685,10 +1167,12 @@ el.btnCloseModal.addEventListener('click', closePreviewModal);
 el.previewModal.addEventListener('click', (e) => {
   if (e.target === el.previewModal) closePreviewModal();
 });
+
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && el.previewModal.classList.contains('open')) {
-    closePreviewModal();
-  }
+  if (e.key !== 'Escape') return;
+  if (el.previewModal.classList.contains('open')) closePreviewModal();
+  if (el.projectModal.classList.contains('open')) closeProjectModal();
+  if (el.deleteProjectModal.classList.contains('open')) closeDeleteProjectModal();
 });
 
 el.btnModalDownload.addEventListener('click', async () => {
@@ -756,7 +1240,6 @@ el.btnDownloadZip.addEventListener('click', async () => {
       el.progressFill.style.width = `${pct}%`;
       el.progressPct.textContent = `${pct}%`;
 
-      // Yield to browser UI thread
       await new Promise((r) => setTimeout(r, 0));
     }
 
@@ -800,5 +1283,8 @@ el.btnExportCsv.addEventListener('click', () => {
 });
 
 // Init
+isHydratingProject = true;
 updateResizeControlsVisibility();
 parseRulesFromSideBySide();
+isHydratingProject = false;
+refreshProjects();
