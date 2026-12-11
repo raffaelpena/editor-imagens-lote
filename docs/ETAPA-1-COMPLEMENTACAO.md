@@ -7,6 +7,7 @@
 ## 1. Documentação e Requisitos Arquiteturais Confirmados
 
 - O documento integral [auditoria_e_arquitetura.md](./auditoria_e_arquitetura.md) foi incorporado à branch preservando 100% do conteúdo original (SHA-256: `5715857206E98AC330F61D04A6C22302B9E7BC4322A807A84D30A2CB18535F47`).
+  - **Observação de contexto histórico:** `docs/auditoria_e_arquitetura.md` é uma cópia histórica preservada integralmente; seu texto reflete o estado anterior à criação da branch `feature/supabase-product-catalog` e não representa o estado atual do projeto.
 - Requisitos arquiteturais formalmente aprovados e preservados para as próximas etapas:
   1. **Arquitetura de entrega:** GitHub Pages + PWA offline (ES Modules nativos; compatibilidade com abertura direta por `file://` não é exigida).
   2. **Essência do produto:** editor de imagens em lote simples, rápido e especializado em renomear, redimensionar e converter imagens localmente no navegador.
@@ -47,6 +48,7 @@
 - Adicionado workflow mínimo sem dependências extras em [.github/workflows/ci.yml](../.github/workflows/ci.yml), executando automaticamente em `push` (`main`, `feature/**`) e `pull_request`:
   1. `node --test tests/regression.test.mjs`
   2. `node --test tests/e2e-browser.test.mjs`
+- **Execução confirmada no GitHub Actions:** o workflow já foi executado na branch `feature/supabase-product-catalog` — run **`48855770271`** (`CI — Regression & E2E Tests`, runner `ubuntu-latest`), com conclusão **`success`**, executando com sucesso tanto a suíte de regressão (`tests/regression.test.mjs`) quanto a suíte E2E em navegador real (`tests/e2e-browser.test.mjs`).
 
 ### Matriz de Testes: Executados vs. Apenas Planejados
 
@@ -54,6 +56,7 @@
 | :--- | :--- | :--- |
 | **Executado agora** | Suíte de regressão unitária + contrato DOM (`tests/regression.test.mjs`) — 18 testes | **Executado e aprovado (18/18)** |
 | **Executado agora** | Suíte E2E real em Google Chrome (`tests/e2e-browser.test.mjs`) — 7 testes | **Executado e aprovado (7/7)** |
+| **Executado agora** | GitHub Actions CI — run `48855770271` (regressão + E2E em `ubuntu-latest`) | **Executado e aprovado (`success`)** |
 | **Executado agora** | Verificação de sintaxe ES Modules (`node --check`) e extração ZIP via .NET `ZipFile` no Windows | **Executado e aprovado** |
 | **Apenas planejado (Etapa 2)** | Persistência IndexedDB após recarregamento (`F5`) e execução offline via Service Worker / PWA | *Planejado (Etapa 2)* |
 | **Apenas planejado (Etapa 3)** | Cadastro/busca GTIN + SIG 2000, validação GS1 e bloqueio de associação ambígua | *Planejado (Etapa 3)* |
@@ -69,4 +72,3 @@
 3. **Cobertura de navegador E2E restrita a Chromium/Chrome:** a suíte E2E foi validada no Google Chrome `158.0.8127.108`; Firefox e Safari ainda não possuem execução automatizada.
 4. **Dimensões de WebP no teste E2E:** o teste valida integralmente o header `RIFF...WEBP` e CRC-32 no ZIP, mas ainda não decodifica a largura/altura nos chunks `VP8`/`VP8L`/`VP8X` (diferente de JPG/PNG que têm dimensões decodificadas byte a byte).
 5. **Uploads via `webkitdirectory` e drag-and-drop nativo do SO:** o E2E valida seleção múltipla via `DOM.setFileInputFiles`; drag-and-drop de pasta do Windows Explorer segue dependente de teste manual ou expansão futura do E2E.
-6. **Execução do workflow no GitHub Actions:** o arquivo `.github/workflows/ci.yml` só será exercitado no runner `ubuntu-latest` após o push da branch para o GitHub.
