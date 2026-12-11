@@ -67,16 +67,21 @@ Confirmadas por inspeção direta do código atual (`src/core/*`, `src/app.js`, 
 
 ---
 
-## 4. Arquitetura de Persistência (Preparação na 2.1 → Implementação na 2.2)
+## 4. Arquitetura de Persistência (Contrato Único e IndexedDB)
 
-- **Interface desacoplada (`ProjectRepository`)**: `list()`, `get(id)`, `save(project)`, `remove(id)`, `clear()`.
-- **Subetapa 2.1:** `MemoryProjectRepository` (permite validar 100% da lógica de projetos, validações, clonagem defensiva e UI sem acoplar IndexedDB antes da hora).
-- **Subetapa 2.2:** `IndexedDbProjectRepository` sobre `EditorImagensDB` (versão 1) com stores:
-  - `app_state` (chave/valor: `activeProjectId`, rascunho não salvo, preferências de UI)
-  - `projects` (keyPath `id`, índice `updatedAt`)
-  - `project_images_meta` (opcional, keyPath `id`, índice `projectId`, `sha256`)
-  - `project_images_blobs` (opcional, separado dos metadados para manter listagens instantâneas)
-- **Proteção contra corrupção e duplicação:** validação de schema antes de gravar, cópias defensivas (`structuredClone` / sanitização), transações atômicas por operação e limpeza em cascata ao excluir projeto.
+- **Contrato único (`ProjectRepository`, implementado igualmente por `MemoryProjectRepository` e `IndexedDbProjectRepository`):**
+  - Projetos: `list()`, `get(id)`, `create({ name, snapshot })`, `update(id, snapshot)`, `rename(id, newName)`, `duplicate(id, customName?)`, `remove(id)`, `clear()`
+  - Estado da aplicação: `getAppState()`, `saveAppState(patch)`, `clearAppState()`
+  - Ciclo de vida e metadados: `isPersistent`, `close()`
+- **Escopo explícito de imagens na Subetapa 2.2:**
+  - Projetos persistem **regras `De → Para`, modo de entrada, opções de matching, configuração de redimensionamento/formato e modo de visualização (`Lista`/`Grade`)**.
+  - **Imagens carregadas permanecem apenas na sessão atual** (sem upload, sem gravação automática de originais e sem salvar resultados processados). Nenhum contador enganoso de imagens é gravado como se fossem arquivos persistidos.
+- **Subetapa 2.2 (`src/storage/idb.js` — `EditorImagensDB`, versão 2):**
+  - Stores:
+    - `projects` (`keyPath: 'id'`, índices `updatedAt` e `name`)
+    - `app_state` (`keyPath: 'key'`, registro `'workspace'` com `activeProjectId`, `draftSnapshot`, `isDirty`, `updatedAt`)
+  - Migrações versionadas (`0 → 1`: criação das stores; `1 → 2`: índice `name` e saneamento de registros legados da v1 removendo `imageCountSnapshot` e aplicando `schemaVersion = 2`).
+- **Proteção contra corrupção, falhas e cota:** validação estrita antes da transação (`StorageError` tipado: `UNAVAILABLE`, `QUOTA_EXCEEDED`, `INVALID_DATA`, `NOT_FOUND`, `TRANSACTION_FAILED`), cópias defensivas em todas as leituras/escritas, tratamento de `versionchange` e fallback seguro para `MemoryProjectRepository` se IndexedDB estiver indisponível.
 
 ---
 

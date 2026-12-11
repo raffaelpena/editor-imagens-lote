@@ -1,7 +1,9 @@
-// Project domain model, validation and storage-agnostic MemoryProjectRepository
-// Designed so Substage 2.2 can swap in IndexedDbProjectRepository with the exact same async contract.
+// Project domain model, validation, canonical ProjectRepository contract & MemoryProjectRepository
+// Shared identically by MemoryProjectRepository (fallback/tests) and IndexedDbProjectRepository (src/storage/idb.js).
 
 import { parseSideBySideText } from './rules.js';
+
+export const PROJECT_SCHEMA_VERSION = 2;
 
 export const DEFAULT_MATCH_OPTIONS = Object.freeze({
   ignoreExt: true,
@@ -28,7 +30,22 @@ const VALID_RESIZE_MODES = new Set(['fit', 'pad', 'cover', 'stretch', 'percent']
 const VALID_FORMATS = new Set(['original', 'image/jpeg', 'image/png', 'image/webp']);
 const VALID_VIEW_MODES = new Set(['list', 'grid']);
 
-function generateId() {
+/**
+ * Typed storage error shared across Memory and IndexedDB repositories.
+ * Codes: 'UNAVAILABLE' | 'QUOTA_EXCEEDED' | 'INVALID_DATA' | 'NOT_FOUND' | 'TRANSACTION_FAILED'
+ */
+export class StorageError extends Error {
+  constructor(code, message, cause = null) {
+    super(message);
+    this.name = 'StorageError';
+    this.code = code;
+    if (cause !== null && cause !== undefined) {
+      this.cause = cause;
+    }
+  }
+}
+
+export function generateProjectId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
   }
@@ -61,11 +78,29 @@ export function createDefaultProjectSnapshot() {
     matchOptions: { ...DEFAULT_MATCH_OPTIONS },
     resizeConfig: { ...DEFAULT_RESIZE_CONFIG },
     viewMode: 'list',
-    imageCountSnapshot: 0,
   };
 }
 
+export function assertValidSnapshotObject(raw) {
+  if (raw === undefined) return;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new StorageError('INVALID_DATA', 'Dados do projeto inválidos: esperado um objeto.');
+  }
+  if (raw.matchOptions !== undefined && (raw.matchOptions === null || typeof raw.matchOptions !== 'object' || Array.isArray(raw.matchOptions))) {
+    throw new StorageError('INVALID_DATA', 'Opções de correspondência do projeto inválidas.');
+  }
+  if (raw.resizeConfig !== undefined && (raw.resizeConfig === null || typeof raw.resizeConfig !== 'object' || Array.isArray(raw.resizeConfig))) {
+    throw new StorageError('INVALID_DATA', 'Configurações de redimensionamento do projeto inválidas.');
+  }
+}
+
+/**
+ * Normalizes ONLY the fields actually persisted for a project:
+ * rules, inputMode, matchOptions, resizeConfig and viewMode.
+ * Images loaded in the editor are session-only and intentionally NOT counted or persisted here.
+ */
 export function normalizeProjectSnapshot(raw = {}) {
+  assertValidSnapshotObject(raw);
   const base = createDefaultProjectSnapshot();
   const fromText = typeof raw.fromText === 'string' ? raw.fromText : '';
   const toText = typeof raw.toText === 'string' ? raw.toText : '';
@@ -91,7 +126,7 @@ export function normalizeProjectSnapshot(raw = {}) {
       height: rawResize.height === '' || rawResize.height === 0 ? 0 : clampInt(rawResize.height, 1, 15000, base.resizeConfig.height),
       percent: clampInt(rawResize.percent, 5, 300, base.resizeConfig.percent),
       bgColor: typeof rawResize.bgColor === 'string' && /^#[0-9a-f]{6}$/i.test(rawResize.bgColor)
-        ? rawResize.bgColor
+        ? rawResize.bgColor.toLowerCase()
         : base.resizeConfig.bgColor,
       transparentBg: typeof rawResize.transparentBg === 'boolean' ? rawResize.transparentBg : base.resizeConfig.transparentBg,
       padMargin: clampInt(rawResize.padMargin, 0, 25, base.resizeConfig.padMargin),
@@ -100,16 +135,66 @@ export function normalizeProjectSnapshot(raw = {}) {
       quality: clampInt(rawResize.quality, 30, 100, base.resizeConfig.quality),
     },
     viewMode: VALID_VIEW_MODES.has(raw.viewMode) ? raw.viewMode : base.viewMode,
-    imageCountSnapshot: clampInt(raw.imageCountSnapshot, 0, 100000, 0),
   };
 }
 
-function cloneProject(project) {
+export function snapshotsEqual(a, b) {
+  const na = normalizeProjectSnapshot(a);
+  const nb = normalizeProjectSnapshot(b);
+  return (
+    na.inputMode === nb.inputMode &&
+    na.fromText === nb.fromText &&
+    na.toText === nb.toText &&
+    na.viewMode === nb.viewMode &&
+    na.matchOptions.ignoreExt === nb.matchOptions.ignoreExt &&
+    na.matchOptions.partialMatch === nb.matchOptions.partialMatch &&
+    na.matchOptions.onlyMatched === nb.matchOptions.onlyMatched &&
+    na.resizeConfig.enabled === nb.resizeConfig.enabled &&
+    na.resizeConfig.mode === nb.resizeConfig.mode &&
+    na.resizeConfig.width === nb.resizeConfig.width &&
+    na.resizeConfig.height === nb.resizeConfig.height &&
+    na.resizeConfig.percent === nb.resizeConfig.percent &&
+    na.resizeConfig.bgColor === nb.resizeConfig.bgColor &&
+    na.resizeConfig.transparentBg === nb.resizeConfig.transparentBg &&
+    na.resizeConfig.padMargin === nb.resizeConfig.padMargin &&
+    na.resizeConfig.noUpscale === nb.resizeConfig.noUpscale &&
+    na.resizeConfig.format === nb.resizeConfig.format &&
+    na.resizeConfig.quality === nb.resizeConfig.quality
+  );
+}
+
+export function cloneProjectRecord(project) {
   return {
-    ...project,
-    matchOptions: { ...project.matchOptions },
-    resizeConfig: { ...project.resizeConfig },
+    schemaVersion: project.schemaVersion ?? PROJECT_SCHEMA_VERSION,
+    id: String(project.id),
+    name: String(project.name),
+    createdAt: String(project.createdAt),
+    updatedAt: String(project.updatedAt),
+    ...normalizeProjectSnapshot(project),
   };
+}
+
+export function createDefaultAppState() {
+  return {
+    activeProjectId: null,
+    draftSnapshot: null,
+    isDirty: false,
+    updatedAt: null,
+  };
+}
+
+export function normalizeAppState(raw = {}) {
+  if (raw === null || raw === undefined) return createDefaultAppState();
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new StorageError('INVALID_DATA', 'Estado da aplicação inválido.');
+  }
+  const activeProjectId = typeof raw.activeProjectId === 'string' && raw.activeProjectId.trim()
+    ? raw.activeProjectId.trim()
+    : null;
+  const draftSnapshot = raw.draftSnapshot ? normalizeProjectSnapshot(raw.draftSnapshot) : null;
+  const isDirty = Boolean(raw.isDirty && activeProjectId);
+  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : null;
+  return { activeProjectId, draftSnapshot, isDirty, updatedAt };
 }
 
 export function formatProjectSummary(project) {
@@ -131,78 +216,100 @@ export function formatProjectSummary(project) {
   return `${rulesPart} • ${sizePart} • ${fmtPart}`;
 }
 
+/**
+ * Canonical ProjectRepository contract (implemented by both MemoryProjectRepository and IndexedDbProjectRepository):
+ *  - isPersistent: boolean
+ *  - list(): Promise<Project[]>
+ *  - get(id): Promise<Project | null>
+ *  - create({ name, snapshot }): Promise<Project>
+ *  - update(id, snapshot): Promise<Project>
+ *  - rename(id, newName): Promise<Project>
+ *  - duplicate(id, customName?): Promise<Project>
+ *  - remove(id): Promise<boolean>
+ *  - clear(): Promise<void>
+ *  - getAppState(): Promise<AppState>
+ *  - saveAppState(patch): Promise<AppState>
+ *  - clearAppState(): Promise<void>
+ *  - close(): void
+ */
 export class MemoryProjectRepository {
   constructor(initialProjects = []) {
+    this.isPersistent = false;
     this._store = new Map();
+    this._appState = createDefaultAppState();
     for (const p of initialProjects) {
       if (p && p.id) {
-        this._store.set(p.id, cloneProject(p));
+        this._store.set(p.id, cloneProjectRecord(p));
       }
     }
   }
 
   async list() {
     return Array.from(this._store.values())
-      .map(cloneProject)
+      .map(cloneProjectRecord)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async get(id) {
     const found = this._store.get(id);
-    return found ? cloneProject(found) : null;
+    return found ? cloneProjectRecord(found) : null;
   }
 
-  async create({ name, snapshot = {} }) {
+  async create({ name, snapshot = {} } = {}) {
     const check = validateProjectName(name);
-    if (!check.valid) throw new Error(check.error);
+    if (!check.valid) throw new StorageError('INVALID_DATA', check.error);
 
+    const normalized = normalizeProjectSnapshot(snapshot);
     const now = new Date().toISOString();
     const project = {
-      id: generateId(),
+      schemaVersion: PROJECT_SCHEMA_VERSION,
+      id: generateProjectId(),
       name: check.name,
       createdAt: now,
       updatedAt: now,
-      ...normalizeProjectSnapshot(snapshot),
+      ...normalized,
     };
-    this._store.set(project.id, cloneProject(project));
-    return cloneProject(project);
+    this._store.set(project.id, cloneProjectRecord(project));
+    return cloneProjectRecord(project);
   }
 
   async update(id, snapshot = {}) {
     const existing = this._store.get(id);
-    if (!existing) throw new Error('Projeto não encontrado.');
+    if (!existing) throw new StorageError('NOT_FOUND', 'Projeto não encontrado.');
 
+    const normalized = normalizeProjectSnapshot(snapshot);
     const updated = {
       ...existing,
-      ...normalizeProjectSnapshot(snapshot),
+      ...normalized,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id: existing.id,
       name: existing.name,
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    this._store.set(id, cloneProject(updated));
-    return cloneProject(updated);
+    this._store.set(id, cloneProjectRecord(updated));
+    return cloneProjectRecord(updated);
   }
 
   async rename(id, newName) {
     const existing = this._store.get(id);
-    if (!existing) throw new Error('Projeto não encontrado.');
+    if (!existing) throw new StorageError('NOT_FOUND', 'Projeto não encontrado.');
 
     const check = validateProjectName(newName);
-    if (!check.valid) throw new Error(check.error);
+    if (!check.valid) throw new StorageError('INVALID_DATA', check.error);
 
     const updated = {
       ...existing,
       name: check.name,
       updatedAt: new Date().toISOString(),
     };
-    this._store.set(id, cloneProject(updated));
-    return cloneProject(updated);
+    this._store.set(id, cloneProjectRecord(updated));
+    return cloneProjectRecord(updated);
   }
 
   async duplicate(id, customName) {
     const existing = this._store.get(id);
-    if (!existing) throw new Error('Projeto não encontrado.');
+    if (!existing) throw new StorageError('NOT_FOUND', 'Projeto não encontrado.');
 
     const baseName = customName || `${existing.name} (cópia)`;
     const truncated = baseName.length > 80 ? baseName.slice(0, 80).trim() : baseName;
@@ -210,10 +317,43 @@ export class MemoryProjectRepository {
   }
 
   async remove(id) {
-    return this._store.delete(id);
+    const deleted = this._store.delete(id);
+    if (deleted && this._appState.activeProjectId === id) {
+      this._appState = {
+        ...this._appState,
+        activeProjectId: null,
+        isDirty: false,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return deleted;
   }
 
   async clear() {
     this._store.clear();
+    this._appState = createDefaultAppState();
   }
+
+  async getAppState() {
+    return normalizeAppState(this._appState);
+  }
+
+  async saveAppState(patch = {}) {
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new StorageError('INVALID_DATA', 'Estado da aplicação inválido.');
+    }
+    const merged = normalizeAppState({
+      ...this._appState,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+    this._appState = merged;
+    return normalizeAppState(merged);
+  }
+
+  async clearAppState() {
+    this._appState = createDefaultAppState();
+  }
+
+  close() {}
 }
