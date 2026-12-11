@@ -57,9 +57,9 @@
       </div>
 
       <div class="sidebar-footer">
-        <span class="pill local" style="width:100%; justify-content:center;">
+        <span class="pill local" id="storageModePill" style="width:100%; justify-content:center;">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-          100% Local no Navegador
+          100% Local • IndexedDB
         </span>
       </div>
     </aside>
@@ -410,7 +410,7 @@
           <div class="card-body">
             <div class="info-banner" id="sessionPersistenceNotice">
               <span>&#8505;&#65039;</span>
-              <span><strong>Subetapa 2.1 (Sessão atual):</strong> os projetos são gerenciados em memória para validação funcional e visual. A gravação definitiva em <strong>IndexedDB</strong> (recuperação após <code>F5</code>) será conectada na <strong>Subetapa 2.2</strong>.</span>
+              <span id="persistenceNoticeText"><strong>Persistência local (IndexedDB):</strong> projetos, regras <strong>De &rarr; Para</strong> e configurações de redimensionamento ficam salvos no navegador e são recuperados após recarregar (<code>F5</code>). As imagens carregadas permanecem apenas na sessão atual.</span>
             </div>
 
             <div class="projects-grid" id="projectsGrid">

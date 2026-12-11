@@ -1,4 +1,4 @@
-// Main UI controller — Substage 2.1 (Desktop layout + Project management + List/Grid view)
+// Main UI controller — Substage 2.2 (IndexedDB local persistence + Desktop layout + Project management)
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
 import {
@@ -24,19 +24,22 @@ import {
   createDefaultProjectSnapshot,
   formatProjectSummary,
   validateProjectName,
+  snapshotsEqual,
 } from './core/projects.js';
+import { createProjectRepository, estimateStorageUsage } from './storage/idb.js';
 
 // ============================================================
 // REPOSITORY & STATE
 // ============================================================
-const projectRepo = new MemoryProjectRepository();
+// Starts with MemoryProjectRepository until async IndexedDB initialization resolves
+let projectRepo = new MemoryProjectRepository();
 
 const state = {
-  activeView: 'editor', // 'editor' | 'projects'
-  viewMode: 'list',     // 'list' | 'grid'
+  activeView: 'editor',    // 'editor' | 'projects'
+  viewMode: 'list',        // 'list' | 'grid'
   inputMode: 'sideBySide', // 'sideBySide' | 'excel'
   rules: [],
-  images: [],
+  images: [],              // Session-only loaded images (never persisted automatically)
   filter: 'all',
   search: '',
   previewItemId: null,
@@ -53,6 +56,7 @@ const state = {
 
 let nextId = 1;
 let isHydratingProject = false;
+let draftSaveTimer = null;
 
 // ============================================================
 // DOM ELEMENTS
@@ -67,6 +71,9 @@ const el = {
   navProjectsCount: document.getElementById('navProjectsCount'),
   btnSidebarNewProject: document.getElementById('btnSidebarNewProject'),
   recentProjectsList: document.getElementById('recentProjectsList'),
+  storageModePill: document.getElementById('storageModePill'),
+  sessionPersistenceNotice: document.getElementById('sessionPersistenceNotice'),
+  persistenceNoticeText: document.getElementById('persistenceNoticeText'),
   activeProjectName: document.getElementById('activeProjectName'),
   btnRenameActiveProject: document.getElementById('btnRenameActiveProject'),
   projectStatusBadge: document.getElementById('projectStatusBadge'),
@@ -174,7 +181,7 @@ const el = {
 };
 
 // ============================================================
-// TOAST
+// TOAST & STORAGE ERROR FEEDBACK
 // ============================================================
 function showToast(msg, type = 'info') {
   const t = document.createElement('div');
@@ -186,6 +193,11 @@ function showToast(msg, type = 'info') {
     t.style.transition = 'opacity 0.25s';
     setTimeout(() => t.remove(), 260);
   }, 3200);
+}
+
+function handleStorageError(err, fallbackMsg = 'Erro ao gravar dados localmente.') {
+  const msg = err?.message || fallbackMsg;
+  showToast(msg, 'warning');
 }
 
 // ============================================================
@@ -222,7 +234,7 @@ function setViewMode(mode) {
   el.btnViewList.classList.toggle('active', !isGrid);
   el.btnViewGrid.classList.toggle('active', isGrid);
   el.imageList.classList.toggle('view-grid', isGrid);
-  markProjectDirty();
+  onPersistedFieldChanged();
 }
 
 el.btnViewList.addEventListener('click', () => setViewMode('list'));
@@ -259,6 +271,10 @@ function getResizeConfig() {
   };
 }
 
+/**
+ * Captures ONLY the fields actually persisted for a project (rules + settings).
+ * Loaded images remain session-only and are intentionally excluded.
+ */
 function captureCurrentSnapshot() {
   return {
     inputMode: state.inputMode,
@@ -283,7 +299,6 @@ function captureCurrentSnapshot() {
       quality: parseInt(el.outputQuality.value, 10) || 92,
     },
     viewMode: state.viewMode,
-    imageCountSnapshot: state.images.length,
   };
 }
 
@@ -324,12 +339,41 @@ function applySnapshotToEditor(snapshot) {
   }
 }
 
-function markProjectDirty() {
-  if (isHydratingProject) return;
-  if (state.activeProjectId && !state.isDirty) {
-    state.isDirty = true;
-    updateActiveProjectHeader();
+async function persistWorkspaceStateNow() {
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
   }
+  try {
+    await projectRepo.saveAppState({
+      activeProjectId: state.activeProjectId,
+      draftSnapshot: captureCurrentSnapshot(),
+      isDirty: state.isDirty,
+    });
+  } catch (err) {
+    handleStorageError(err);
+  }
+}
+
+function scheduleWorkspaceStatePersist() {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    persistWorkspaceStateNow();
+  }, 120);
+}
+
+/**
+ * Recomputes dirty status strictly against the saved active project's persisted fields
+ * (so session-only image operations never trigger misleading "unsaved changes" warnings).
+ */
+function onPersistedFieldChanged() {
+  if (isHydratingProject) return;
+  const currentSnap = captureCurrentSnapshot();
+  const active = state.projects.find((p) => p.id === state.activeProjectId) || null;
+  state.isDirty = active ? !snapshotsEqual(currentSnap, active) : false;
+  updateActiveProjectHeader();
+  scheduleWorkspaceStatePersist();
 }
 
 // ============================================================
@@ -350,11 +394,13 @@ function formatDatePtBr(iso) {
 
 function updateActiveProjectHeader() {
   const active = state.projects.find((p) => p.id === state.activeProjectId) || null;
+  const persistent = projectRepo.isPersistent;
+
   if (!active) {
     el.activeProjectName.textContent = 'Sessão sem projeto';
     el.btnRenameActiveProject.classList.add('hidden');
     el.projectStatusBadge.className = 'badge badge-gray';
-    el.projectStatusBadge.textContent = 'Rascunho local';
+    el.projectStatusBadge.textContent = persistent ? 'Rascunho local (IndexedDB)' : 'Rascunho em memória';
     el.btnSaveProject.textContent = 'Salvar Projeto';
     return;
   }
@@ -363,12 +409,29 @@ function updateActiveProjectHeader() {
   el.btnRenameActiveProject.classList.remove('hidden');
   if (state.isDirty) {
     el.projectStatusBadge.className = 'badge badge-amber';
-    el.projectStatusBadge.textContent = 'Alterações pendentes';
+    el.projectStatusBadge.textContent = 'Alterações não salvas';
   } else {
     el.projectStatusBadge.className = 'badge badge-green';
-    el.projectStatusBadge.textContent = 'Salvo na sessão';
+    el.projectStatusBadge.textContent = persistent ? 'Salvo no navegador' : 'Salvo na sessão';
   }
   el.btnSaveProject.textContent = 'Salvar Alterações';
+}
+
+async function updateStorageIndicators(fallbackReason = null) {
+  if (!projectRepo.isPersistent) {
+    el.storageModePill.textContent = 'Modo temporário (memória)';
+    el.storageModePill.classList.remove('local');
+    const detail = fallbackReason?.message || 'IndexedDB indisponível neste navegador.';
+    el.persistenceNoticeText.innerHTML = `<strong>Armazenamento persistente indisponível:</strong> ${escapeHtml(detail)} Os projetos ficam salvos apenas na sessão atual.`;
+    return;
+  }
+
+  const usage = await estimateStorageUsage();
+  const usageSuffix = usage && usage.quota > 0
+    ? ` (${formatBytes(usage.usage)} usados)`
+    : '';
+  el.storageModePill.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>100% Local • IndexedDB`;
+  el.persistenceNoticeText.innerHTML = `<strong>Persistência local ativa (IndexedDB${escapeHtml(usageSuffix)}):</strong> projetos, regras <strong>De &rarr; Para</strong> e configurações de redimensionamento são salvos no navegador e recuperados após recarregar (<code>F5</code>). As imagens carregadas permanecem apenas na sessão atual e não são gravadas automaticamente.`;
 }
 
 function renderProjectsUi() {
@@ -377,9 +440,8 @@ function renderProjectsUi() {
   el.projectsTotalBadge.textContent = `${count} ${count === 1 ? 'projeto' : 'projetos'}`;
   updateActiveProjectHeader();
 
-  // 1. Sidebar recent projects (top 6)
   if (count === 0) {
-    el.recentProjectsList.innerHTML = `<div class="recent-empty">Nenhum projeto criado nesta sessão.</div>`;
+    el.recentProjectsList.innerHTML = `<div class="recent-empty">Nenhum projeto salvo ainda.</div>`;
   } else {
     const recent = state.projects.slice(0, 6);
     el.recentProjectsList.innerHTML = recent
@@ -395,7 +457,6 @@ function renderProjectsUi() {
       .join('');
   }
 
-  // 2. Projects view grid
   const query = state.projectSearch.trim().toLowerCase();
   const visible = query
     ? state.projects.filter(
@@ -437,22 +498,31 @@ function renderProjectsUi() {
 }
 
 async function refreshProjects() {
-  state.projects = await projectRepo.list();
+  try {
+    state.projects = await projectRepo.list();
+  } catch (err) {
+    handleStorageError(err, 'Falha ao carregar lista de projetos.');
+  }
   renderProjectsUi();
 }
 
 async function openProjectById(id) {
-  const proj = await projectRepo.get(id);
-  if (!proj) {
-    showToast('Projeto não encontrado.', 'warning');
-    return;
+  try {
+    const proj = await projectRepo.get(id);
+    if (!proj) {
+      showToast('Projeto não encontrado.', 'warning');
+      return;
+    }
+    state.activeProjectId = proj.id;
+    state.isDirty = false;
+    applySnapshotToEditor(proj);
+    await persistWorkspaceStateNow();
+    setActiveView('editor');
+    renderProjectsUi();
+    showToast(`Projeto aberto: ${proj.name}`, 'success');
+  } catch (err) {
+    handleStorageError(err, 'Falha ao abrir projeto.');
   }
-  state.activeProjectId = proj.id;
-  state.isDirty = false;
-  applySnapshotToEditor(proj);
-  setActiveView('editor');
-  renderProjectsUi();
-  showToast(`Projeto aberto: ${proj.name}`, 'success');
 }
 
 // Create / Rename modal
@@ -510,6 +580,7 @@ el.projectModalForm.addEventListener('submit', async (e) => {
       state.activeProjectId = created.id;
       state.isDirty = false;
       applySnapshotToEditor(created);
+      await persistWorkspaceStateNow();
       closeProjectModal();
       setActiveView('editor');
       renderProjectsUi();
@@ -549,14 +620,19 @@ function closeDeleteProjectModal() {
 el.btnConfirmDeleteProject.addEventListener('click', async () => {
   if (!state.deleteTargetId) return;
   const target = state.projects.find((p) => p.id === state.deleteTargetId);
-  await projectRepo.remove(state.deleteTargetId);
-  if (state.activeProjectId === state.deleteTargetId) {
-    state.activeProjectId = null;
-    state.isDirty = false;
+  try {
+    await projectRepo.remove(state.deleteTargetId);
+    if (state.activeProjectId === state.deleteTargetId) {
+      state.activeProjectId = null;
+      state.isDirty = false;
+      await persistWorkspaceStateNow();
+    }
+    closeDeleteProjectModal();
+    await refreshProjects();
+    if (target) showToast(`Projeto excluído: ${target.name}`, 'info');
+  } catch (err) {
+    handleStorageError(err, 'Falha ao excluir projeto.');
   }
-  closeDeleteProjectModal();
-  await refreshProjects();
-  if (target) showToast(`Projeto excluído: ${target.name}`, 'info');
 });
 
 el.btnCloseDeleteModal.addEventListener('click', closeDeleteProjectModal);
@@ -571,10 +647,15 @@ el.btnSaveProject.addEventListener('click', async () => {
     openCreateProjectModal({ defaultCopyCurrent: true });
     return;
   }
-  const updated = await projectRepo.update(state.activeProjectId, captureCurrentSnapshot());
-  state.isDirty = false;
-  await refreshProjects();
-  showToast(`Alterações salvas em "${updated.name}".`, 'success');
+  try {
+    const updated = await projectRepo.update(state.activeProjectId, captureCurrentSnapshot());
+    state.isDirty = false;
+    await persistWorkspaceStateNow();
+    await refreshProjects();
+    showToast(`Alterações salvas em "${updated.name}".`, 'success');
+  } catch (err) {
+    handleStorageError(err, 'Falha ao salvar alterações do projeto.');
+  }
 });
 
 el.btnNewProjectTop.addEventListener('click', () => openCreateProjectModal({ defaultCopyCurrent: false }));
@@ -608,9 +689,13 @@ el.projectsGrid.addEventListener('click', async (e) => {
   } else if (action === 'rename') {
     openRenameProjectModal(id);
   } else if (action === 'duplicate') {
-    const copy = await projectRepo.duplicate(id);
-    await refreshProjects();
-    showToast(`Projeto duplicado: ${copy.name}`, 'success');
+    try {
+      const copy = await projectRepo.duplicate(id);
+      await refreshProjects();
+      showToast(`Projeto duplicado: ${copy.name}`, 'success');
+    } catch (err) {
+      handleStorageError(err, 'Falha ao duplicar projeto.');
+    }
   } else if (action === 'delete') {
     openDeleteProjectModal(id);
   }
@@ -633,7 +718,7 @@ function parseRulesFromSideBySide() {
 
   state.rules = rules;
   updateRulesStats(incompleteCount);
-  markProjectDirty();
+  onPersistedFieldChanged();
   renderImages();
 }
 
@@ -649,7 +734,7 @@ function parseRulesFromCombined() {
 
   state.rules = rules;
   updateRulesStats(invalidCount);
-  markProjectDirty();
+  onPersistedFieldChanged();
   renderImages();
 }
 
@@ -719,7 +804,7 @@ function switchInputMode(mode) {
   el.tabExcelPaste.classList.toggle('active', !isSide);
   el.modeSideBySide.classList.toggle('hidden', !isSide);
   el.modeExcelPaste.classList.toggle('hidden', isSide);
-  markProjectDirty();
+  onPersistedFieldChanged();
 }
 
 el.tabSideBySide.addEventListener('click', () => switchInputMode('sideBySide'));
@@ -754,7 +839,7 @@ el.btnLoadSample.addEventListener('click', () => {
 });
 
 // ============================================================
-// FILE UPLOAD HANDLING
+// FILE UPLOAD HANDLING (SESSION-ONLY — NEVER AUTO-PERSISTED)
 // ============================================================
 async function addFiles(fileList) {
   const files = Array.from(fileList).filter((f) => {
@@ -857,7 +942,7 @@ function updateResizeControlsVisibility() {
   el.padOptionsGroup.classList.toggle('hidden', !isPad);
   el.noUpscaleGroup.classList.toggle('hidden', !supportsNoUpscale);
 
-  markProjectDirty();
+  onPersistedFieldChanged();
   renderImages();
 }
 
@@ -891,7 +976,7 @@ el.resizeMode.addEventListener('change', () => {
 [el.targetWidth, el.targetHeight].forEach((input) => {
   input.addEventListener('input', () => {
     clearActivePreset();
-    markProjectDirty();
+    onPersistedFieldChanged();
     renderImages();
   });
 });
@@ -899,19 +984,19 @@ el.resizeMode.addEventListener('change', () => {
 el.targetPercent.addEventListener('input', () => {
   el.percentValue.textContent = `${el.targetPercent.value}%`;
   clearActivePreset();
-  markProjectDirty();
+  onPersistedFieldChanged();
   renderImages();
 });
 
 el.padMargin.addEventListener('input', () => {
   el.padMarginValue.textContent = `${el.padMargin.value}%`;
-  markProjectDirty();
+  onPersistedFieldChanged();
   renderImages();
 });
 
 el.outputQuality.addEventListener('input', () => {
   el.qualityValue.textContent = `${el.outputQuality.value}%`;
-  markProjectDirty();
+  onPersistedFieldChanged();
 });
 
 [
@@ -924,7 +1009,7 @@ el.outputQuality.addEventListener('input', () => {
   el.optOnlyMatched,
 ].forEach((ctrl) => {
   ctrl.addEventListener('change', () => {
-    markProjectDirty();
+    onPersistedFieldChanged();
     renderImages();
   });
 });
@@ -1282,9 +1367,53 @@ el.btnExportCsv.addEventListener('click', () => {
   showToast('Relatório CSV baixado!', 'success');
 });
 
-// Init
-isHydratingProject = true;
-updateResizeControlsVisibility();
-parseRulesFromSideBySide();
-isHydratingProject = false;
-refreshProjects();
+// ============================================================
+// ASYNC INITIALIZATION & RECOVERY AFTER F5
+// ============================================================
+async function initApp() {
+  isHydratingProject = true;
+  updateResizeControlsVisibility();
+  parseRulesFromSideBySide();
+  isHydratingProject = false;
+
+  const { repository, fallbackReason } = await createProjectRepository();
+  projectRepo = repository;
+
+  await updateStorageIndicators(fallbackReason);
+  if (fallbackReason) {
+    showToast('IndexedDB indisponível — usando armazenamento temporário nesta sessão.', 'warning');
+  }
+
+  try {
+    state.projects = await projectRepo.list();
+    const appState = await projectRepo.getAppState();
+
+    const restoredActive = appState.activeProjectId
+      ? state.projects.find((p) => p.id === appState.activeProjectId) || null
+      : null;
+
+    if (restoredActive) {
+      state.activeProjectId = restoredActive.id;
+      if (appState.isDirty && appState.draftSnapshot) {
+        applySnapshotToEditor(appState.draftSnapshot);
+        state.isDirty = !snapshotsEqual(captureCurrentSnapshot(), restoredActive);
+      } else {
+        applySnapshotToEditor(restoredActive);
+        state.isDirty = false;
+      }
+    } else {
+      state.activeProjectId = null;
+      state.isDirty = false;
+      if (appState.draftSnapshot) {
+        applySnapshotToEditor(appState.draftSnapshot);
+      }
+    }
+  } catch (err) {
+    handleStorageError(err, 'Não foi possível restaurar o estado anterior.');
+  }
+
+  renderProjectsUi();
+  document.body.dataset.storageReady = projectRepo.isPersistent ? 'indexeddb' : 'memory';
+}
+
+initApp();
