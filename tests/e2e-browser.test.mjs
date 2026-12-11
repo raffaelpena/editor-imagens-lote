@@ -331,6 +331,15 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
       '--disable-gpu',
       '--no-sandbox',
       '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--metrics-recording-only',
+      '--password-store=basic',
+      '--use-mock-keychain',
       '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
       'about:blank',
@@ -338,18 +347,40 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
 
     const browserWsUrl = await new Promise((resolve, reject) => {
       let stderr = '';
-      const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 12000);
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearInterval(portPoller);
+        fn(val);
+      };
+
+      const timer = setTimeout(
+        () => done(reject, new Error(`Chrome startup timeout (30000ms): ${stderr}`)),
+        30000
+      );
+
+      // Fallback: poll DevToolsActivePort file in case stderr buffering delays ws URL
+      const activePortPath = path.join(profileDir, 'DevToolsActivePort');
+      const portPoller = setInterval(() => {
+        try {
+          if (fs.existsSync(activePortPath)) {
+            const lines = fs.readFileSync(activePortPath, 'utf8').trim().split(/\r?\n/);
+            if (lines.length >= 2 && lines[0] && lines[1]) {
+              done(resolve, `ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`);
+            }
+          }
+        } catch {}
+      }, 150);
+
       chromeProc.stderr.on('data', (chunk) => {
         stderr += chunk.toString();
         const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[1]);
-        }
+        if (m) done(resolve, m[1]);
       });
       chromeProc.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited prematurely (${code}): ${stderr}`));
+        done(reject, new Error(`Chrome exited prematurely (${code}): ${stderr}`));
       });
     });
 
