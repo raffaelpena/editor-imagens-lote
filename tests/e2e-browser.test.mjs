@@ -1,0 +1,640 @@
+import test, { describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { crc32 } from '../src/core/zip-builder.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+// ------------------------------------------------------------------
+// Helpers: Find local Chromium/Chrome/Edge binary (cross-platform)
+// ------------------------------------------------------------------
+function findBrowserBinary() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------
+// Helper: Generate valid real PNG bytes (with exact WxH and RGBA color)
+// ------------------------------------------------------------------
+function createSolidPng(width, height, r, g, b, a = 255) {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  function makeChunk(type, data) {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcInput = Buffer.concat([typeBuf, data]);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(crcInput), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const stride = 1 + width * 4;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * stride;
+    raw[rowStart] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const px = rowStart + 1 + x * 4;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+      raw[px + 3] = a;
+    }
+  }
+
+  const idatData = zlib.deflateSync(raw);
+  return Buffer.concat([
+    signature,
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', idatData),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// ------------------------------------------------------------------
+// Helper: Parse and verify a STORE ZIP buffer (headers + CRC-32)
+// ------------------------------------------------------------------
+function parseAndVerifyZip(buf) {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const decoder = new TextDecoder();
+  const eocdOffset = buf.byteLength - 22;
+  assert.equal(view.getUint32(eocdOffset, true), 0x06054b50, 'Invalid ZIP EOCD signature');
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  let pos = cdOffset;
+  const entries = [];
+
+  for (let i = 0; i < entryCount; i++) {
+    assert.equal(view.getUint32(pos, true), 0x02014b50, 'Invalid ZIP CDH signature');
+    const method = view.getUint16(pos + 10, true);
+    const expectedCrc = view.getUint32(pos + 16, true);
+    const size = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const lfhOffset = view.getUint32(pos + 42, true);
+    const name = decoder.decode(buf.subarray(pos + 46, pos + 46 + nameLen));
+
+    assert.equal(method, 0, `Expected STORE compression for ${name}`);
+    assert.equal(view.getUint32(lfhOffset, true), 0x04034b50, `Invalid LFH for ${name}`);
+    const lfhNameLen = view.getUint16(lfhOffset + 26, true);
+    const lfhExtraLen = view.getUint16(lfhOffset + 28, true);
+    const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
+    const data = buf.subarray(dataStart, dataStart + size);
+
+    assert.equal(crc32(data), expectedCrc, `CRC-32 mismatch for ZIP entry ${name}`);
+    entries.push({ name, data });
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return entries;
+}
+
+// ------------------------------------------------------------------
+// Helpers: Read real width/height from PNG & JPEG binary headers
+// ------------------------------------------------------------------
+function readPngDimensions(buf) {
+  assert.deepEqual(
+    Array.from(buf.subarray(0, 8)),
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'Invalid PNG magic bytes'
+  );
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+function readJpegDimensions(buf) {
+  assert.equal(buf[0], 0xff, 'Invalid JPEG SOI[0]');
+  assert.equal(buf[1], 0xd8, 'Invalid JPEG SOI[1]');
+  let offset = 2;
+  while (offset < buf.length) {
+    if (buf[offset] !== 0xff) break;
+    const marker = buf[offset + 1];
+    offset += 2;
+    if (marker === 0xd9 || marker === 0xda) break;
+    const length = buf.readUInt16BE(offset);
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      return {
+        height: buf.readUInt16BE(offset + 3),
+        width: buf.readUInt16BE(offset + 5),
+      };
+    }
+    offset += length;
+  }
+  throw new Error('Could not find JPEG SOF marker');
+}
+
+function assertWebpMagic(buf) {
+  assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', 'Invalid WebP RIFF header');
+  assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', 'Invalid WebP WEBP header');
+}
+
+// ------------------------------------------------------------------
+// Minimal Static HTTP Server for the repository
+// ------------------------------------------------------------------
+function startStaticServer(dir) {
+  const mimeTypes = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
+  };
+
+  const server = http.createServer((req, res) => {
+    const cleanUrl = (req.url || '/').split('?')[0];
+    const relPath = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
+    const fullPath = path.resolve(dir, relPath);
+    if (!fullPath.startsWith(dir) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+    fs.createReadStream(fullPath).pipe(res);
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+// ------------------------------------------------------------------
+// Minimal Chrome DevTools Protocol (CDP) client over Node native WebSocket
+// ------------------------------------------------------------------
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.id) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(`CDP ${msg.error.message}`));
+          else p.resolve(msg.result);
+        }
+      } else if (msg.method) {
+        const cbs = this.listeners.get(msg.method) || [];
+        for (const cb of cbs) cb(msg.params);
+      }
+    });
+  }
+
+  static async connect(wsUrl) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+    return new CdpClient(ws);
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.nextId++;
+    const payload = { id, method, params };
+    if (sessionId) payload.sessionId = sessionId;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+
+  on(method, cb) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(cb);
+  }
+
+  close() {
+    this.ws.close();
+  }
+}
+
+async function waitForFile(dir, predicate, timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const files = fs.readdirSync(dir).filter((f) => !f.endsWith('.crdownload') && !f.endsWith('.tmp'));
+    const match = files.find(predicate);
+    if (match) {
+      const full = path.join(dir, match);
+      // Wait briefly until file size stabilizes
+      const s1 = fs.statSync(full).size;
+      await new Promise((r) => setTimeout(r, 120));
+      const s2 = fs.statSync(full).size;
+      if (s1 === s2 && s2 > 0) return full;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for downloaded file in ${dir}`);
+}
+
+// ------------------------------------------------------------------
+// E2E Test Suite
+// ------------------------------------------------------------------
+describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () => {
+  const browserBin = findBrowserBinary();
+  let server;
+  let baseUrl;
+  let chromeProc;
+  let cdp;
+  let sessionId;
+  let tempRoot;
+  let profileDir;
+  let fixturesDir;
+  let downloadDir;
+
+  const consoleErrors = [];
+  const pageExceptions = [];
+  const failedRequests = [];
+
+  async function evaluate(expression) {
+    const res = await cdp.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId
+    );
+    if (res.exceptionDetails) {
+      throw new Error(`Browser eval error: ${res.exceptionDetails.text}`);
+    }
+    return res.result.value;
+  }
+
+  before(async () => {
+    assert.ok(browserBin, 'No Chrome/Chromium/Edge binary found for E2E test');
+
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'editor-e2e-'));
+    profileDir = path.join(tempRoot, 'profile');
+    fixturesDir = path.join(tempRoot, 'fixtures');
+    downloadDir = path.join(tempRoot, 'downloads');
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.mkdirSync(fixturesDir, { recursive: true });
+    fs.mkdirSync(downloadDir, { recursive: true });
+
+    // Create 4 real PNG test images with distinct dimensions
+    fs.writeFileSync(path.join(fixturesDir, '004636-1 .png'), createSolidPng(400, 200, 220, 40, 40));
+    fs.writeFileSync(path.join(fixturesDir, '004637-0.png'), createSolidPng(300, 300, 40, 180, 60));
+    fs.writeFileSync(path.join(fixturesDir, 'IMG_7891242457058_frente.png'), createSolidPng(200, 400, 40, 80, 220));
+    fs.writeFileSync(path.join(fixturesDir, 'sem-regra.png'), createSolidPng(160, 120, 240, 180, 20));
+
+    const started = await startStaticServer(rootDir);
+    server = started.server;
+    baseUrl = started.baseUrl;
+
+    chromeProc = spawn(browserBin, [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      'about:blank',
+    ]);
+
+    const browserWsUrl = await new Promise((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 12000);
+      chromeProc.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      chromeProc.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited prematurely (${code}): ${stderr}`));
+      });
+    });
+
+    cdp = await CdpClient.connect(browserWsUrl);
+
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const attached = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    sessionId = attached.sessionId;
+
+    // Configure downloads into temp downloadDir
+    await cdp.send('Browser.setDownloadBehavior', {
+      behavior: 'allow',
+      downloadPath: downloadDir,
+      eventsEnabled: true,
+    });
+
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('DOM.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Network.enable', {}, sessionId);
+
+    cdp.on('Runtime.consoleAPICalled', (params) => {
+      if (params.type === 'error') {
+        consoleErrors.push(params.args.map((a) => a.value || a.description).join(' '));
+      }
+    });
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      pageExceptions.push(params.exceptionDetails.text || JSON.stringify(params.exceptionDetails));
+    });
+    cdp.on('Network.responseReceived', (params) => {
+      if (params.response.status >= 400 && !params.response.url.endsWith('/favicon.ico')) {
+        failedRequests.push(`${params.response.status} ${params.response.url}`);
+      }
+    });
+  });
+
+  after(async () => {
+    try {
+      if (cdp) cdp.close();
+    } catch {}
+    try {
+      if (chromeProc && !chromeProc.killed) chromeProc.kill();
+    } catch {}
+    try {
+      if (server) await new Promise((r) => server.close(r));
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      if (tempRoot) fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('1. Application loads cleanly over HTTP with ES modules and zero errors', async () => {
+    const loaded = new Promise((resolve) => cdp.on('Page.loadEventFired', resolve));
+    await cdp.send('Page.navigate', { url: `${baseUrl}/index.html` }, sessionId);
+    await loaded;
+    await new Promise((r) => setTimeout(r, 200));
+
+    const info = await evaluate(`({
+      title: document.title,
+      summary: document.getElementById('headerSummary').textContent,
+      zipDisabled: document.getElementById('btnDownloadZip').disabled,
+      csvDisabled: document.getElementById('btnExportCsv').disabled
+    })`);
+
+    assert.equal(info.title, 'Renomear & Redimensionar Imagens em Lote');
+    assert.equal(info.summary, '0 regras • 0 imagens');
+    assert.equal(info.zipDisabled, true);
+    assert.equal(info.csvDisabled, true);
+  });
+
+  test('2. Multiple real images import with accurate natural dimensions', async () => {
+    const doc = await cdp.send('DOM.getDocument', { depth: -1 }, sessionId);
+    const { nodeId } = await cdp.send(
+      'DOM.querySelector',
+      { nodeId: doc.root.nodeId, selector: '#fileInput' },
+      sessionId
+    );
+
+    const files = [
+      path.join(fixturesDir, '004636-1 .png'),
+      path.join(fixturesDir, '004637-0.png'),
+      path.join(fixturesDir, 'IMG_7891242457058_frente.png'),
+      path.join(fixturesDir, 'sem-regra.png'),
+    ];
+
+    await cdp.send('DOM.setFileInputFiles', { nodeId, files }, sessionId);
+
+    // Wait for async image loading to finish
+    await evaluate(`new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const check = () => {
+        if (document.getElementById('cntAll').textContent === '4') return resolve(true);
+        if (Date.now() - t0 > 5000) return reject(new Error('Images did not load in time'));
+        setTimeout(check, 50);
+      };
+      check();
+    })`);
+
+    const rows = await evaluate(`Array.from(document.querySelectorAll('.img-row')).map((r) => ({
+      orig: r.querySelector('.orig-name').textContent,
+      dims: r.querySelector('.dim-pill').textContent,
+      thumbW: r.querySelector('img').naturalWidth
+    }))`);
+
+    assert.equal(rows.length, 4);
+    assert.deepEqual(
+      rows.map((r) => r.orig),
+      ['004636-1 .png', '004637-0.png', 'IMG_7891242457058_frente.png', 'sem-regra.png']
+    );
+    assert.ok(rows[0].dims.includes('400×200'));
+    assert.ok(rows[1].dims.includes('300×300'));
+    assert.ok(rows[2].dims.includes('200×400'));
+    assert.ok(rows[3].dims.includes('160×120'));
+    assert.ok(rows.every((r) => r.thumbW > 0));
+  });
+
+  test('3. De -> Para renaming handles exact matching (with trailing space & ignoreExt off) and partial matching', async () => {
+    // Switch to Excel Paste tab and input rules
+    const exactState = await evaluate(`(() => {
+      document.getElementById('tabExcelPaste').click();
+      const comb = document.getElementById('combinedList');
+      comb.value = [
+        '  004636-1\\t7891242457058',
+        '004637-0\\t    7891242457041',
+        '7891242457058;SKU-EXATO'
+      ].join('\\n');
+      comb.dispatchEvent(new Event('input', { bubbles: true }));
+
+      // Also verify behavior with optIgnoreExt UNCHECKED (regression from user screenshot)
+      const optExt = document.getElementById('optIgnoreExt');
+      optExt.checked = false;
+      optExt.dispatchEvent(new Event('change', { bubbles: true }));
+
+      return {
+        matched: document.getElementById('cntMatched').textContent,
+        unmatched: document.getElementById('cntUnmatched').textContent,
+        fromSynced: document.getElementById('fromList').value,
+        outputs: Array.from(document.querySelectorAll('.new-name-input')).map((i) => i.value),
+      };
+    })()`);
+
+    assert.equal(exactState.matched, '2');
+    assert.equal(exactState.unmatched, '2');
+    assert.equal(exactState.fromSynced, '004636-1\n004637-0\n7891242457058');
+    assert.deepEqual(exactState.outputs, [
+      '7891242457058.png',
+      '7891242457041.png',
+      'IMG_7891242457058_frente.png',
+      'sem-regra.png',
+    ]);
+
+    // Enable partial matching
+    const partialState = await evaluate(`(() => {
+      const optPartial = document.getElementById('optPartialMatch');
+      optPartial.checked = true;
+      optPartial.dispatchEvent(new Event('change', { bubbles: true }));
+      return {
+        matched: document.getElementById('cntMatched').textContent,
+        unmatched: document.getElementById('cntUnmatched').textContent,
+        outputs: Array.from(document.querySelectorAll('.new-name-input')).map((i) => i.value),
+      };
+    })()`);
+
+    assert.equal(partialState.matched, '3');
+    assert.equal(partialState.unmatched, '1');
+    assert.deepEqual(partialState.outputs, [
+      '7891242457058.png',
+      '7891242457041.png',
+      'IMG_SKU-EXATO_frente.png',
+      'sem-regra.png',
+    ]);
+  });
+
+  test('4. Resizing controls and preview modal render exact target dimensions on Canvas', async () => {
+    const previewDims = await evaluate(`(async () => {
+      const mode = document.getElementById('resizeMode');
+      mode.value = 'pad';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+
+      const w = document.getElementById('targetWidth');
+      const h = document.getElementById('targetHeight');
+      w.value = '320';
+      h.value = '240';
+      w.dispatchEvent(new Event('input', { bubbles: true }));
+      h.dispatchEvent(new Event('input', { bubbles: true }));
+
+      // Open preview modal on first image
+      document.querySelector('.img-row .thumb-wrap').click();
+      await new Promise((r) => setTimeout(r, 250));
+      const canvas = document.getElementById('previewCanvas');
+      const meta = document.getElementById('modalMeta').textContent;
+      const result = { w: canvas.width, h: canvas.height, meta };
+      document.getElementById('btnCloseModal').click();
+      return result;
+    })()`);
+
+    assert.equal(previewDims.w, 320);
+    assert.equal(previewDims.h, 240);
+    assert.ok(previewDims.meta.includes('320×240px'));
+  });
+
+  test('5. Conversion to JPG, PNG and WebP + ZIP export produces valid files with verified binary headers and dimensions', async () => {
+    const formatCases = [
+      {
+        format: 'image/jpeg',
+        ext: '.jpg',
+        verify(name, data) {
+          const dims = readJpegDimensions(data);
+          assert.deepEqual(dims, { width: 320, height: 240 }, `Wrong JPG dimensions for ${name}`);
+        },
+      },
+      {
+        format: 'image/png',
+        ext: '.png',
+        verify(name, data) {
+          const dims = readPngDimensions(data);
+          assert.deepEqual(dims, { width: 320, height: 240 }, `Wrong PNG dimensions for ${name}`);
+        },
+      },
+      {
+        format: 'image/webp',
+        ext: '.webp',
+        verify(_name, data) {
+          assertWebpMagic(data);
+        },
+      },
+    ];
+
+    for (const tc of formatCases) {
+      // Clear download directory before each export
+      for (const f of fs.readdirSync(downloadDir)) {
+        fs.rmSync(path.join(downloadDir, f), { force: true });
+      }
+
+      await evaluate(`(() => {
+        const fmt = document.getElementById('outputFormat');
+        fmt.value = ${JSON.stringify(tc.format)};
+        fmt.dispatchEvent(new Event('change', { bubbles: true }));
+        document.getElementById('btnDownloadZip').click();
+      })()`);
+
+      const zipPath = await waitForFile(downloadDir, (f) => f.endsWith('.zip'));
+      const zipBuf = fs.readFileSync(zipPath);
+      const entries = parseAndVerifyZip(zipBuf);
+
+      assert.deepEqual(
+        entries.map((e) => e.name),
+        [
+          `7891242457058${tc.ext}`,
+          `7891242457041${tc.ext}`,
+          `IMG_SKU-EXATO_frente${tc.ext}`,
+          `sem-regra${tc.ext}`,
+        ]
+      );
+
+      for (const entry of entries) {
+        assert.ok(entry.data.length > 50, `Exported ${entry.name} unexpectedly small`);
+        tc.verify(entry.name, entry.data);
+      }
+    }
+  });
+
+  test('6. CSV report download contains UTF-8 BOM, semicolon delimiter and exact renamed mappings', async () => {
+    for (const f of fs.readdirSync(downloadDir)) {
+      fs.rmSync(path.join(downloadDir, f), { force: true });
+    }
+
+    await evaluate(`document.getElementById('btnExportCsv').click()`);
+    const csvPath = await waitForFile(downloadDir, (f) => f.endsWith('.csv'));
+    const raw = fs.readFileSync(csvPath, 'utf8');
+
+    assert.ok(raw.startsWith('\uFEFF'), 'CSV missing UTF-8 BOM');
+    const lines = raw.slice(1).split('\r\n');
+    assert.equal(lines.length, 5);
+    assert.equal(lines[0], '"Nome Original";"Novo Nome";"Status";"Resolucao Original";"Nova Resolucao"');
+    assert.equal(lines[1], '"004636-1 .png";"7891242457058.webp";"Renomeada";"400x200";"320x240"');
+    assert.equal(lines[2], '"004637-0.png";"7891242457041.webp";"Renomeada";"300x300";"320x240"');
+    assert.equal(lines[3], '"IMG_7891242457058_frente.png";"IMG_SKU-EXATO_frente.webp";"Renomeada";"200x400";"320x240"');
+    assert.equal(lines[4], '"sem-regra.png";"sem-regra.webp";"Mantida";"160x120";"320x240"');
+  });
+
+  test('7. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
+    assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join('; ')}`);
+    assert.deepEqual(pageExceptions, [], `Uncaught exceptions detected: ${pageExceptions.join('; ')}`);
+    assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join('; ')}`);
+  });
+});
