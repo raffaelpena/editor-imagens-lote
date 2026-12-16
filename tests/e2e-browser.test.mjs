@@ -695,6 +695,28 @@ function editorSuite(offline) {
     }
   });
 
+  if (!offline) test('ZIP keeps successful images and retries only the failed image', async () => {
+    for (const file of fs.readdirSync(downloadDir)) fs.rmSync(path.join(downloadDir, file));
+    await evaluate(`(() => {
+      const original = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function(callback) {
+        HTMLCanvasElement.prototype.toBlob = original;
+        callback(null);
+      };
+      btnDownloadZip.click();
+    })()`);
+    const partial = await waitForFile(downloadDir, file => file.endsWith('.zip'));
+    assert.equal(parseAndVerifyZip(fs.readFileSync(partial)).length, 3);
+    await until("!document.getElementById('btnRetryZip').disabled");
+    assert.equal(await evaluate("document.querySelectorAll('#zipIssues li').length"), 1);
+    fs.rmSync(partial);
+
+    await evaluate("document.getElementById('btnRetryZip').click()");
+    const retried = await waitForFile(downloadDir, file => file.endsWith('.zip'));
+    assert.equal(parseAndVerifyZip(fs.readFileSync(retried)).length, 1);
+    await until("document.getElementById('zipIssues').hidden");
+  });
+
   test('6. CSV report download contains UTF-8 BOM, semicolon delimiter and exact renamed mappings', async () => {
     for (const f of fs.readdirSync(downloadDir)) {
       fs.rmSync(path.join(downloadDir, f), { force: true });
