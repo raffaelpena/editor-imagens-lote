@@ -96,6 +96,29 @@
 
       <!-- VIEW 1: BATCH IMAGE EDITOR -->
       <main class="view-container" id="viewEditor">
+        <div class="import-banner">
+          <!-- Dropzone -->
+          <div class="dropzone" id="dropzone">
+            <div class="dropzone-icon">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <div class="dropzone-copy">
+              <h1>Editor de imagens em lote</h1>
+              <p>Arraste imagens para cá ou selecione arquivos de uma pasta.</p>
+            </div>
+            <div class="dropzone-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btnPickFiles">Selecionar Imagens</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnPickFolder">Selecionar Pasta</button>
+            </div>
+            <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
+            <input type="file" id="folderInput" accept="image/*" webkitdirectory multiple class="hidden" />
+          </div>
+        </div>
+
         <div class="editor-layout">
           <!-- PRIMARY WORKSPACE: Import, Image List/Grid, Export -->
           <section class="card workspace-panel">
@@ -109,29 +132,6 @@
                   <button type="button" id="btnViewGrid" title="Visualização em grade">Grade</button>
                 </div>
                 <button type="button" class="btn btn-danger-ghost btn-sm hidden" id="btnClearImages">Limpar todas</button>
-              </div>
-            </div>
-
-            <div class="card-body dropzone-wrap">
-              <!-- Dropzone -->
-              <div class="dropzone" id="dropzone">
-                <div class="dropzone-icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="17 8 12 3 7 8"></polyline>
-                    <line x1="12" y1="3" x2="12" y2="15"></line>
-                  </svg>
-                </div>
-                <div class="dropzone-copy">
-                  <h3>Arraste e solte suas imagens aqui</h3>
-                  <p>JPG, PNG, WebP, GIF e BMP</p>
-                </div>
-                <div class="dropzone-actions">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnPickFiles">Selecionar Imagens</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btnPickFolder">Selecionar Pasta</button>
-                </div>
-                <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
-                <input type="file" id="folderInput" accept="image/*" webkitdirectory multiple class="hidden" />
               </div>
             </div>
 
@@ -202,6 +202,7 @@
 
           <!-- RIGHT TOOLS PANEL: Rename Rules + Resolution & Format -->
           <div class="tools-panel">
+            <h2 class="tools-heading">Ajustes do lote</h2>
             <section class="card">
               <div class="card-body catalog-stack">
                 <label>Renomear usando
