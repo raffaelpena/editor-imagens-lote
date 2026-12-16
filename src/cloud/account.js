@@ -370,6 +370,7 @@ export function setupAccount(navigate) {
     scopeSelect.disabled = true;
     buttons.forEach(button => button.disabled = true);
     result.replaceChildren();
+    teamManager.replaceChildren();
     scopeStatus.textContent = 'Abrindo espaço…';
     try {
       const team = await auth.selectTeam(selected || null);
@@ -377,6 +378,8 @@ export function setupAccount(navigate) {
       selectedScope = selected;
       offsets.projects = offsets.products = 0;
       scopeStatus.textContent = team ? 'Espaço ativo: ' + team.name : 'Espaço ativo: Pessoal';
+      try { await renderTeamManager(team,attempt); }
+      catch { if (attempt === generation) scopeStatus.textContent += ' · Administração indisponível.'; }
     } catch {
       if (attempt !== generation) return;
       scopeSelect.value = selectedScope;
@@ -388,7 +391,134 @@ export function setupAccount(navigate) {
       }
     }
   };
-  cloud.prepend(heading, scopeLabel, scopeStatus);
+  const teamActions = document.createElement('div');
+  const teamManager = document.createElement('div');
+  const memberRoles = [['viewer','Leitor'], ['editor','Editor'], ['admin','Administrador']];
+  const makeButton = label => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    return button;
+  };
+  function labeledInput(form, caption, type, maxLength) {
+    const label = document.createElement('label');
+    label.textContent = caption + ' ';
+    const input = document.createElement('input');
+    input.type = type;
+    input.maxLength = maxLength;
+    input.required = true;
+    label.append(input);
+    form.append(label);
+    return input;
+  }
+  function rolesFor(value) {
+    const select = document.createElement('select');
+    for (const [id,label] of memberRoles) select.add(new Option(label,id));
+    select.value = value;
+    return select;
+  }
+  function teamForm(container, label, handle) {
+    const form = document.createElement('form');
+    const fields = document.createElement('fieldset');
+    const submit = makeButton(label);
+    submit.type = 'submit';
+    const feedback = document.createElement('p');
+    feedback.setAttribute('role','status');
+    form.append(fields,feedback);
+    container.append(form);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const attempt = generation;
+      fields.disabled = true;
+      feedback.textContent = '';
+      try {
+        const message = await handle(attempt);
+        if (attempt === generation && form.isConnected) feedback.textContent = message || '';
+      } catch {
+        if (attempt === generation && form.isConnected) feedback.textContent = 'Não foi possível concluir. Confira os dados e as permissões.';
+      } finally { fields.disabled = false; }
+    };
+    return {fields,submit,feedback};
+  }
+  async function refreshTeams(attempt, activate = '') {
+    const teams = await auth.listTeams();
+    if (attempt !== generation) return;
+    scopeSelect.replaceChildren(personalOption, ...teams.map(team => new Option(team.name,team.id)));
+    scopeSelect.value = activate || selectedScope;
+    if (activate) await scopeSelect.onchange();
+  }
+
+  const create = teamForm(teamActions,'Criar equipe',async attempt => {
+    const id = await auth.createTeam(teamName.value.trim());
+    if (attempt !== generation) return;
+    teamName.value = '';
+    await refreshTeams(attempt,id);
+  });
+  const teamName = labeledInput(create.fields,'Nome da equipe','text',80);
+  create.fields.append(create.submit);
+
+  const accept = teamForm(teamActions,'Aceitar convite',async attempt => {
+    const id = await auth.acceptTeamInvite(inviteCode.value.trim());
+    if (attempt !== generation) return;
+    inviteCode.value = '';
+    await refreshTeams(attempt,id);
+  });
+  const inviteCode = labeledInput(accept.fields,'Código do convite','text',36);
+  inviteCode.autocomplete = 'off';
+  accept.fields.append(accept.submit);
+
+  async function renderTeamManager(team, attempt) {
+    teamManager.replaceChildren();
+    if (!team) return;
+    const active = await auth.activeSpace();
+    if (attempt !== generation || active.id !== team.id || active.userId !== team.owner_id) return;
+    const invite = teamForm(teamManager,'Gerar convite',async formAttempt => {
+      const code = await auth.inviteMember(team.id,email.value.trim(),role.value);
+      if (formAttempt === generation) email.value = '';
+      return 'Envie este código ao destinatário. Válido por 7 dias. ' + code;
+    });
+    const email = labeledInput(invite.fields,'E-mail do destinatário','email',254);
+    const role = rolesFor('viewer');
+    role.setAttribute('aria-label','Papel do convidado');
+    invite.fields.append(role,invite.submit);
+    const members = document.createElement('div');
+    teamManager.append(members);
+    async function loadMembers() {
+      const rows = await auth.teamMembers(team.id);
+      if (attempt !== generation) return;
+      members.replaceChildren();
+      for (const member of rows) {
+        const line = document.createElement('p');
+        line.textContent = member.email + (member.role === 'owner' ? ' · Proprietário' : ' ');
+        members.append(line);
+        if (member.role === 'owner') continue;
+        const choice = rolesFor(member.role);
+        choice.setAttribute('aria-label','Papel de ' + member.email);
+        const save = makeButton('Salvar papel');
+        const remove = makeButton('Remover membro');
+        const feedback = document.createElement('span');
+        feedback.setAttribute('role','status');
+        line.append(choice,save,remove,feedback);
+        async function change(role) {
+          if (attempt !== generation) return;
+          save.disabled = remove.disabled = choice.disabled = true;
+          try {
+            await auth.changeTeamMember(team.id,member.user_id,role);
+            if (attempt === generation) await loadMembers();
+          } catch {
+            if (attempt === generation) feedback.textContent = 'Não foi possível atualizar este membro.';
+          } finally { save.disabled = remove.disabled = choice.disabled = false; }
+        }
+        save.onclick = () => change(choice.value);
+        remove.onclick = () => {
+          if (confirm('Remover ' + member.email + ' desta equipe?')) return change(null);
+        };
+      }
+    }
+    await loadMembers();
+  }
+
+  cloud.prepend(heading, scopeLabel, scopeStatus, teamActions, teamManager);
   cloud.append(result);
   status.after(cloud);
   function reset(text) {
@@ -398,6 +528,11 @@ export function setupAccount(navigate) {
     selectedScope = '';
     offsets.projects = offsets.products = 0;
     scopeStatus.textContent = '';
+    teamManager.replaceChildren();
+    for (const form of teamActions.querySelectorAll('form')) {
+      form.reset();
+      form.querySelector('[role=status]').textContent = '';
+    }
     clearTimeout(timer);
     auth.expire();
     label.textContent = 'Conta e equipe';
@@ -433,9 +568,8 @@ export function setupAccount(navigate) {
         cloud.classList.remove('hidden');
         scopeStatus.textContent = 'Espaço ativo: Pessoal';
         try {
-          const teams = await auth.listTeams();
+          await refreshTeams(attempt);
           if (attempt !== generation) return;
-          for (const team of teams) scopeSelect.add(new Option(team.name, team.id));
         } catch {
           if (attempt === generation) scopeStatus.textContent = 'Espaço ativo: Pessoal. Equipes indisponíveis.';
         }

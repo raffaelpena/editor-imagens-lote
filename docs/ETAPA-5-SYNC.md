@@ -52,3 +52,8 @@ A revisão de conflitos compara o snapshot pendente e o registro remoto. A resol
 
 ## Início da Etapa 6
 A conta abre no espaço pessoal e pode selecionar uma equipe da qual a pessoa já participa. A mudança fecha transportes do espaço anterior, limpa a visualização e usa a conta autenticada e o espaço escolhido nas chaves das filas locais. As permissões de leitura e escrita continuam aplicadas pelo RLS. Criação de equipes, convites e administração de membros ainda pendentes.
+
+### Gestão de equipes
+Em **Conta e equipe**, crie uma equipe ou aceite um convite com a conta destinatária. O proprietário pode gerar um código para um e-mail, alterar o papel de um membro ou removê-lo. Compartilhe o código diretamente. Ele expira após sete dias, só pode ser usado uma vez e exige uma conta com o e-mail confirmado. Gerar outro código para o mesmo e-mail substitui o anterior. Os papéis são leitor, editor e administrador. A gestão de membros fica a cargo do proprietário da equipe.
+
+A migração `20261216172917_editor_team_management.sql` contém as operações da equipe. O teste de integração opcional em `supabase/tests/papadog.mjs` cria e remove dados temporários. Execute com `EDITOR_TEST_SERVICE_ROLE` no ambiente do processo e com o PAPADOG configurado no editor.

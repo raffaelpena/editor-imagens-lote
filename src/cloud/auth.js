@@ -49,7 +49,24 @@ export function createAuth(config, request = fetch) {
     return response.status === 204 ? null : response.json();
   }
 
+  async function teamRequest(operation, payload) {
+    const current = session;
+    if (!current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
+    const result = await send('/rest/v1/rpc/editor_' + operation, payload, current.access_token);
+    if (session !== current || Date.now() >= current.expiresAt) throw Error('Sessão encerrada.');
+    return result;
+  }
+
   return {
+    createTeam: name => teamRequest('create_team', {team_name:name}),
+    inviteMember: (team, email, role) => teamRequest('invite_member', {
+      team_id:team, recipient:email, member_role:role
+    }),
+    acceptTeamInvite: code => teamRequest('accept_team_invite', {invite_code:code}),
+    teamMembers: team => teamRequest('team_members', {team_id:team}),
+    changeTeamMember: (team, user, role) => teamRequest('change_team_member', {
+      team_id:team, member_id:user, member_role:role
+    }),
     async enter(email, password, signup = false) {
       invalidate();
       const attempt = generation;

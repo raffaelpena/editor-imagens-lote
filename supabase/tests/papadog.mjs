@@ -40,13 +40,33 @@ async function account() {
   const sync = createSyncTransport(config, identity, () => session.access_token);
   const media = createMediaTransport(config, identity, () => session.access_token);
   transports.push(sync, media);
-  return {sync, media, identity, token:session.access_token};
+  return {sync, media, identity, email, token:session.access_token};
 }
 
 try {
   const owner = await account();
   ownerAuth = owner;
   const guest = await account();
+  const rpc = (account, operation, body) => api('/rest/v1/rpc/editor_' + operation,
+    {method:'POST', token:account.token, body});
+  const team = await rpc(owner,'create_team',{team_name:'Equipe temporária do editor'});
+  const invite = await rpc(owner,'invite_member',{team_id:team,recipient:guest.email,member_role:'viewer'});
+  await assert.rejects(rpc(owner,'accept_team_invite',{invite_code:invite}), /HTTP 403/);
+  assert.equal(await rpc(guest,'accept_team_invite',{invite_code:invite}),team);
+  await assert.rejects(rpc(guest,'accept_team_invite',{invite_code:invite}), /HTTP 403/);
+  await assert.rejects(rpc(guest,'team_members',{team_id:team}), /HTTP 403/);
+  const members = await rpc(owner,'team_members',{team_id:team});
+  assert.equal(members.find(member=>member.user_id===guest.identity.userId).role,'viewer');
+  const guestTeam = createSyncTransport(config,{...guest.identity,workspaceId:team},()=>guest.token);
+  transports.push(guestTeam);
+  const project = randomUUID();
+  await assert.rejects(guestTeam.create('projects',project,{name:'Tentativa como leitor'}), /Falha/);
+  await rpc(owner,'change_team_member',{team_id:team,member_id:guest.identity.userId,member_role:'editor'});
+  assert.equal((await guestTeam.create('projects',project,{name:'Criado como editor'})).version,1);
+  await rpc(owner,'change_team_member',{team_id:team,member_id:guest.identity.userId,member_role:null});
+  assert.deepEqual(await guestTeam.read('projects',project),[]);
+  console.log('OK equipe, convite vinculado ao e-mail, papéis e revogação de acesso');
+
   const product = randomUUID();
   ownerProduct = product;
   const created = await owner.sync.create('products', product, {name:'Editor smoke'});

@@ -1077,6 +1077,7 @@ function editorSuite(offline) {
       const row = {id:'00000000-0000-4000-8000-000000000013', workspace_id:space.id,
         name:'Versão remota', version:2, deleted_at:null};
       const team = {...space,id:'00000000-0000-4000-8000-000000000014',name:'Equipe de teste'};
+      const teams = [team];
       window.cloudFixture = {space,row,team};
       window.confirm = () => true;
       window.fetch = (input, options) => {
@@ -1086,7 +1087,20 @@ function editorSuite(offline) {
           access_token:'fixture', expires_in:3600, user:{id:space.owner_id,email:'fixture@example.test'}
         }));
         if (url.pathname.endsWith('/workspaces')) return Promise.resolve(Response.json(
-          url.searchParams.get('kind') === 'eq.team' ? [team] : [space]));
+          url.searchParams.get('kind') === 'eq.team' ? teams : [space]));
+        if (url.pathname.endsWith('/editor_create_team')) {
+          const created = {...team,id:'00000000-0000-4000-8000-000000000015',
+            name:JSON.parse(options.body).team_name};
+          teams.push(created);
+          return Promise.resolve(Response.json(created.id));
+        }
+        if (url.pathname.endsWith('/editor_team_members')) return Promise.resolve(Response.json([
+          {user_id:space.owner_id,email:'fixture@example.test',role:'owner'}
+        ]));
+        if (url.pathname.endsWith('/editor_invite_member')) {
+          window.cloudFixture.invite = JSON.parse(options.body);
+          return Promise.resolve(Response.json('00000000-0000-4000-8000-000000000016'));
+        }
         if (url.pathname.endsWith('/products')) {
           if (options.method === 'PATCH') {
             window.cloudFixture.condition = url.searchParams.get('version');
@@ -1128,6 +1142,20 @@ function editorSuite(offline) {
       })()`);
       await until("viewAccount.textContent.includes('Espaço ativo: Equipe de teste')");
       assert.equal(await evaluate("viewAccount.textContent.includes('Minha versão')"), false);
+      await evaluate(`(() => {
+        const form = [...viewAccount.querySelectorAll('form')].find(f => f.textContent.includes('Criar equipe'));
+        form.querySelector('input').value = 'Nova equipe E2E';
+        form.requestSubmit();
+      })()`);
+      await until("viewAccount.textContent.includes('Espaço ativo: Nova equipe E2E')");
+      await until("viewAccount.textContent.includes('Gerar convite')");
+      await evaluate(`(() => {
+        const form = [...viewAccount.querySelectorAll('form')].find(f => f.textContent.includes('Gerar convite'));
+        form.querySelector('input').value = 'membro@example.test';
+        form.requestSubmit();
+      })()`);
+      await until("viewAccount.textContent.includes('00000000-0000-4000-8000-000000000016')");
+      assert.equal(await evaluate('cloudFixture.invite.recipient'), 'membro@example.test');
     } finally {
       await cdp.send('Page.removeScriptToEvaluateOnNewDocument', {identifier:setup.identifier}, sessionId);
     }
