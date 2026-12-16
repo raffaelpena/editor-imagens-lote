@@ -3,9 +3,13 @@ import { syncScope } from './sync-model.js';
 // Separate database: no credentials, no automatic adoption of existing local records.
 export function openSyncQueue(factory = indexedDB) {
   return new Promise((resolve,reject)=>{
-    const req = factory.open('EditorImagensSync',1);
+    const req = factory.open('EditorImagensSync',2);
     let settled=false;
-    req.onupgradeneeded=()=>req.result.createObjectStore('jobs',{keyPath:['scope','id']}).createIndex('scope','scope');
+    req.onupgradeneeded=event=>{
+      const db=req.result;
+      if(event.oldVersion<1) db.createObjectStore('jobs',{keyPath:['scope','id']}).createIndex('scope','scope');
+      if(event.oldVersion<2) db.createObjectStore('records',{keyPath:['scope','entity','id']}).createIndex('scope','scope');
+    };
     req.onblocked=()=>{settled=true;reject(Error('Banco de sincronização bloqueado'));};
     req.onerror=()=>{settled=true;reject(req.error);};
     req.onsuccess=()=>{

@@ -13,3 +13,6 @@ Modelo puro de reconciliação e chave de escopo adicionados com testes. Ainda n
 
 ## Transporte e sessão
 Fila separada por identidade, transporte REST com atualização condicional por versão e vínculo à sessão pessoal. Logout e expiração invalidam os transportes. CI inclui os testes de sincronização explicitamente. Ainda não há execução de fila, armazenamento privado de registros locais ou interface de sincronização.
+
+## Registros locais vinculados à conta
+Banco de sincronização v2 preserva a fila e adiciona registros por escopo. Preparação explícita grava registro e operação na mesma transação. Isolamento lógico, não criptografia. Ainda não há executor: múltiplas operações para um registro exigem coalescência ou snapshots imutáveis antes de envio. Testes de transações reais e integração com sessão/interface pendentes.

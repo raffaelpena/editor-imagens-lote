@@ -22,7 +22,7 @@ jobs:
           node-version: '22'
 
       - name: Check optional cloud authentication
-        run: node --test tests/auth.test.mjs tests/sync-model.test.mjs tests/sync-transport.test.mjs tests/sync-auth.test.mjs
+        run: node --test tests/auth.test.mjs tests/sync-model.test.mjs tests/sync-transport.test.mjs tests/sync-auth.test.mjs tests/sync-records.test.mjs
 
       - name: Test migration and RLS with embedded PostgreSQL
         run: |
