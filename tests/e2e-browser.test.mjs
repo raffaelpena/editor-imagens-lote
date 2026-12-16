@@ -703,6 +703,49 @@ function editorSuite(offline) {
     assert.equal(lines[4], '"sem-regra.png";"sem-regra.webp";"Mantida";"160x120";"320x240"');
   });
 
+  async function until(expression) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await evaluate(expression)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Timed out: ' + expression + ' — ' + await evaluate('catalogMessage.textContent'));
+  }
+
+  test('Catalog import, ambiguous ZIP exclusion, manual choice and processed version', async () => {
+    await until('!navCatalog.disabled');
+    await evaluate(`(async () => {
+      navCatalog.click();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['nome;fornecedor;gtin;sig\\nArroz;A;4006381333931;004636-1'], 'list.csv'));
+      catalogSheet.files = transfer.files;
+      await catalogSheet.onchange({target:catalogSheet});
+      productForm.elements.name.value = 'Feijão';
+      productForm.elements.supplier.value = 'B';
+      productForm.elements.gtin.value = '036000291452';
+      productForm.elements.sig.value = '004636-1';
+      productForm.requestSubmit();
+    })()`);
+    await until("catalogCount.textContent === '2 de 2'");
+    await evaluate(`navEditor.click(); renameSource.value='catalog'; renameSource.onchange()`);
+    assert.equal(await evaluate("document.querySelector('.catalog-picker').options.length"),3);
+    await evaluate('btnDownloadZip.click()');
+    const zipPath = await waitForFile(downloadDir, f => f.endsWith('.zip'));
+    const entries = parseAndVerifyZip(fs.readFileSync(zipPath));
+    assert.equal(entries.length,3);
+    assert.equal(entries.some(e => e.name.startsWith('004636-1')),false);
+    const output = await evaluate(`(() => {
+      const picker = document.querySelector('.catalog-picker');
+      picker.selectedIndex = 2;
+      picker.dispatchEvent(new Event('change', {bubbles:true}));
+      saveVersions.click();
+      return document.querySelector('.new-name-input').value;
+    })()`);
+    assert.equal(output,'036000291452.webp');
+    await until("!saveVersions.disabled && photoList.textContent.includes('Processada')");
+    await evaluate("renameSource.value='rules'; renameSource.onchange()");
+    assert.equal(await evaluate("document.querySelector('.new-name-input').value"),'7891242457058.webp');
+  });
+
   test('7. Desktop UI supports List/Grid view toggle and full project lifecycle (create, open, rename, duplicate, delete with confirmation)', async () => {
     // Wait for async IndexedDB hydration to complete
     const storageMode = await evaluate(`new Promise((resolve, reject) => {
@@ -983,6 +1026,36 @@ function editorSuite(offline) {
     assert.equal(migratedCheck.fromValue, '111111');
     assert.equal(migratedCheck.schemaVersion, 2);
     assert.equal(migratedCheck.hasLegacyCount, false);
+  });
+
+  test('Catalog search and saved photo survive reload independently of project migrations', async () => {
+    await until('!navCatalog.disabled');
+    await evaluate("navCatalog.click(); catalogSearch.value='036000291452'; catalogSearch.oninput()");
+    assert.equal(await evaluate('catalogCount.textContent'),'1 de 2');
+    await evaluate("document.querySelector('[data-edit]').click()");
+    await until("photoList.querySelector('img')?.naturalWidth === 320");
+    assert.equal(await evaluate('productForm.elements.sig.value'),'004636-1');
+    await evaluate("photoList.querySelector('button').click()");
+    await until("document.querySelector('.img-row img')?.naturalWidth > 0");
+  });
+
+  test('Duplicate dialog merges aliases, then permits an intentional duplicate', async () => {
+    await evaluate(`navCatalog.click(); productForm.reset();
+      productForm.elements.name.value='Alternativo';
+      productForm.elements.supplier.value='B';
+      productForm.elements.sig.value='004636-1';
+      productForm.elements.sigs.value='ALT-02';
+      productForm.requestSubmit()`);
+    await until('catalogConflict.open');
+    await evaluate(`catalogConflict.querySelector('[value="merge"]').click()`);
+    await until("productForm.elements.name.value==='Feijão' && productForm.elements.sigs.value==='ALT-02'");
+    assert.equal(await evaluate('catalogCount.textContent'),'2 de 2');
+    await evaluate(`productForm.reset(); productForm.elements.name.value='Separado';
+      productForm.elements.supplier.value='B';
+      productForm.elements.sig.value='004636-1'; productForm.requestSubmit()`);
+    await until('catalogConflict.open');
+    await evaluate(`catalogConflict.querySelector('[value="separate"]').click()`);
+    await until("catalogCount.textContent==='3 de 3'");
   });
 
   test('10. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {

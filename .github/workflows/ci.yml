@@ -24,6 +24,9 @@ jobs:
       - name: Run core regression tests
         run: node --test tests/regression.test.mjs
 
+      - name: Run local catalog tests
+        run: node --test tests/catalog.test.mjs
+
       - name: Run project management unit tests
         run: node --test tests/projects.test.mjs
 

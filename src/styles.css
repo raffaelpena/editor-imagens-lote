@@ -1372,3 +1372,27 @@ input[type="color"] {
   text-align: center;
   margin-bottom: 8px;
 }
+
+.catalog-stack { display: grid; gap: 14px; min-width: 0; }
+.catalog-stack :is(input:not([type=checkbox]), select), .catalog-picker {
+  display: block; width: 100%; max-width: 100%; min-width: 0;
+  padding: 9px; margin-top: 5px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 7px; font: inherit;
+}
+.catalog-stack summary { cursor: pointer; font-weight: 600; }
+.catalog-stack details { overflow-wrap: anywhere; line-height: 1.8; }
+.catalog-item {
+  padding: 14px 0; border-bottom: 1px solid var(--border);
+  display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+}
+.catalog-item div { flex: 1 1 180px; overflow-wrap: anywhere; }
+.catalog-item small { display: block; margin-top: 4px; }
+.catalog-item img { width: 60px; height: 60px; object-fit: contain; }
+.catalog-error { color: #b91c1c; font-weight: 600; }
+#catalogMessage { margin: 12px 0; }
+#catalogConflict {
+  margin: auto; border: 0; border-radius: var(--radius);
+  padding: 24px; max-width: min(420px, 94vw); color: inherit;
+}
+#catalogConflict::backdrop { background: rgb(15 23 42 / 48%); }
+.img-row.skipped:has(.catalog-error) { opacity: 1; }

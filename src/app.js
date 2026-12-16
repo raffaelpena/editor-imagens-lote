@@ -1,4 +1,4 @@
-// Main UI controller — Substage 2.2 (IndexedDB local persistence + Desktop layout + Project management)
+import { setupCatalog } from './catalog/ui.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
 import {
@@ -212,9 +212,11 @@ function setActiveView(view) {
   state.activeView = view;
   const isEditor = view === 'editor';
   el.viewEditor.classList.toggle('hidden', !isEditor);
-  el.viewProjects.classList.toggle('hidden', isEditor);
+  el.viewProjects.classList.toggle('hidden', view !== 'projects');
+  document.getElementById('viewCatalog').classList.toggle('hidden', view !== 'catalog');
+  document.getElementById('navCatalog').classList.toggle('active', view === 'catalog');
   el.navEditor.classList.toggle('active', isEditor);
-  el.navProjects.classList.toggle('active', !isEditor);
+  el.navProjects.classList.toggle('active', view === 'projects');
   closeMobileSidebar();
 }
 
@@ -252,6 +254,7 @@ function getMatchOptions() {
 }
 
 function computeMatch(img) {
+  if (catalog.enabled()) return catalog.match(img, el.outputFormat.value, state.images.indexOf(img) + 1);
   return computeMatchWithRules(img, state.rules, getMatchOptions());
 }
 
@@ -841,7 +844,7 @@ el.btnLoadSample.addEventListener('click', () => {
 // ============================================================
 // FILE UPLOAD HANDLING (SESSION-ONLY — NEVER AUTO-PERSISTED)
 // ============================================================
-async function addFiles(fileList) {
+async function addFiles(fileList, linkedProductId = null) {
   const files = Array.from(fileList).filter((f) => {
     if (f.type && f.type.startsWith('image/')) return true;
     return /\.(jpe?g|png|webp|gif|bmp|avif|ico)$/i.test(f.name);
@@ -866,6 +869,7 @@ async function addFiles(fileList) {
         width: imgEl.naturalWidth,
         height: imgEl.naturalHeight,
         customName: null,
+        linkedProductId,
       });
       added++;
     } catch {
@@ -1059,7 +1063,7 @@ function updateHeaderSummary() {
 
 function renderImages() {
   const cfg = getResizeConfig();
-  const onlyMatched = el.optOnlyMatched.checked;
+  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   let matchedCount = 0;
   let unmatchedCount = 0;
@@ -1068,7 +1072,7 @@ function renderImages() {
   const enriched = state.images.map((img) => {
     const match = computeMatch(img);
     const dims = computeTargetDimensions(img.width, img.height, cfg);
-    const skipped = onlyMatched && !match.matched;
+    const skipped = Boolean(match.blocked) || (onlyMatched && !match.matched);
     if (match.matched) matchedCount++;
     else unmatchedCount++;
     if (!skipped) exportableCount++;
@@ -1083,7 +1087,7 @@ function renderImages() {
   el.btnExportCsv.disabled = exportableCount === 0;
   updateHeaderSummary();
 
-  if (matchedCount === 0 && state.rules.length > 0 && state.images.length > 0) {
+  if (!catalog.enabled() && matchedCount === 0 && state.rules.length > 0 && state.images.length > 0) {
     const swappedMatches = countSwappedMatches(state.images, state.rules, getMatchOptions());
     if (swappedMatches > 0) {
       el.swapSuggestionText.innerHTML = `Nenhuma imagem bateu com a coluna da esquerda, mas <strong>${swappedMatches} ${swappedMatches === 1 ? 'imagem bate' : 'imagens batem'}</strong> com a coluna da direita!`;
@@ -1114,6 +1118,8 @@ function renderImages() {
 
   el.exportSummary.innerHTML = `Pronto para exportar <strong>${exportableCount}</strong> ${exportableCount === 1 ? 'imagem' : 'imagens'} (${matchedCount} renomeada(s) &bull; ${resizeDesc})`;
 
+  const blocked = enriched.filter(item => item.match.blocked).length;
+  if (blocked) el.exportSummary.append(' • ' + blocked + ' bloqueada(s) fora do ZIP e CSV.');
   const filtered = enriched.filter(({ img, match }) => {
     if (state.filter === 'matched' && !match.matched) return false;
     if (state.filter === 'unmatched' && match.matched) return false;
@@ -1136,7 +1142,11 @@ function renderImages() {
     row.className = `img-row${skipped ? ' skipped' : ''}`;
     row.dataset.id = img.id;
 
-    const statusBadge = skipped
+    const statusBadge = match.blocked
+      ? `<span class="catalog-error">${escapeHtml(match.blocked)}</span>`
+      : match.selected
+      ? `<span class="badge badge-green">${escapeHtml(match.selected.name)}</span>`
+      : skipped
       ? `<span class="badge badge-gray">Ignorada</span>`
       : match.manual
         ? `<span class="badge badge-blue">Nome editado</span>`
@@ -1161,12 +1171,17 @@ function renderImages() {
             type="text"
             class="new-name-input${match.matched ? '' : ' unmatched'}"
             value="${escapeHtml(match.outputName)}"
-            title="Clique para editar manualmente o novo nome"
+            ${catalog.enabled() ? 'readonly title="Nome definido pelo catálogo"' : ''}
             data-action="rename"
           />
         </div>
         <div class="meta-row">
           ${statusBadge}
+          ${match.candidates?.length > 1 ? `<select class="catalog-picker" aria-label="Escolher produto">
+            <option value="">Escolher produto</option>
+            ${match.candidates.map(p => `<option value="${p.id}" ${p.id === img.productId ? 'selected' : ''}>${escapeHtml(p.name + ' · ' + p.supplier + ' · ' + p.gtin)}</option>`).join('')}
+          </select>` : ''}
+          ${match.candidates?.length === 0 ? '<button class="btn btn-secondary btn-xs" data-action="register">+ Cadastrar no catálogo</button>' : ''}
           <span class="dim-pill">${dimsHtml}</span>
           <span>&bull; ${formatBytes(img.size)}</span>
         </div>
@@ -1201,7 +1216,9 @@ el.imageList.addEventListener('click', async (e) => {
   if (!img) return;
 
   const action = actionEl.dataset.action;
-  if (action === 'remove') {
+  if (action === 'register') {
+    catalog.quick(img);
+  } else if (action === 'remove') {
     URL.revokeObjectURL(img.url);
     state.images = state.images.filter((i) => i.id !== id);
     renderImages();
@@ -1213,6 +1230,12 @@ el.imageList.addEventListener('click', async (e) => {
 });
 
 el.imageList.addEventListener('change', (e) => {
+  if (e.target.matches('.catalog-picker')) {
+    const img = state.images.find(i => i.id === Number(e.target.closest('.img-row').dataset.id));
+    img.productId = e.target.value;
+    renderImages();
+    return;
+  }
   const input = e.target.closest('input[data-action="rename"]');
   if (!input) return;
   const row = e.target.closest('.img-row');
@@ -1283,6 +1306,7 @@ async function downloadSingleImage(img) {
   try {
     const cfg = getResizeConfig();
     const match = computeMatch(img);
+    if (match.blocked) return showToast(match.blocked, 'warning');
     const bytes = await processImageToBytes(img, cfg);
     const mime = resolveMimeType(img.file, cfg.format);
     triggerBlobDownload(new Blob([bytes], { type: mime }), match.outputName);
@@ -1294,11 +1318,11 @@ async function downloadSingleImage(img) {
 
 el.btnDownloadZip.addEventListener('click', async () => {
   const cfg = getResizeConfig();
-  const onlyMatched = el.optOnlyMatched.checked;
+  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   const queue = state.images
     .map((img) => ({ img, match: computeMatch(img) }))
-    .filter((item) => !onlyMatched || item.match.matched);
+    .filter((item) => !item.match.blocked && (!onlyMatched || item.match.matched));
 
   if (queue.length === 0) {
     showToast('Nenhuma imagem para exportar.', 'warning');
@@ -1344,12 +1368,12 @@ el.btnDownloadZip.addEventListener('click', async () => {
 
 el.btnExportCsv.addEventListener('click', () => {
   const cfg = getResizeConfig();
-  const onlyMatched = el.optOnlyMatched.checked;
+  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   const items = [];
   for (const img of state.images) {
     const match = computeMatch(img);
-    if (onlyMatched && !match.matched) continue;
+    if (match.blocked || (onlyMatched && !match.matched)) continue;
     const dims = computeTargetDimensions(img.width, img.height, cfg);
     items.push({
       originalName: img.name,
@@ -1415,6 +1439,22 @@ async function initApp() {
   renderProjectsUi();
   document.body.dataset.storageReady = projectRepo.isPersistent ? 'indexeddb' : 'memory';
 }
+
+async function* processedVersions() {
+  const cfg = getResizeConfig();
+  const queue = state.images.map(img => ({ img, match: computeMatch(img) }));
+  for (const { img, match } of queue) {
+    if (!match.selected || !match.matched || match.blocked) continue;
+    const bytes = await processImageToBytes(img, cfg);
+    const file = new File([bytes], match.outputName, { type: resolveMimeType(img.file, cfg.format) });
+    yield { id: match.selected.id, file };
+  }
+}
+
+const catalog = setupCatalog({
+  navigate: setActiveView, render: renderImages, notify: showToast,
+  addFiles, download: triggerBlobDownload, versions: processedVersions,
+});
 
 initApp();
 

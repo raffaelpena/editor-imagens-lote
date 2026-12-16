@@ -41,6 +41,7 @@
           </svg>
           <span>Editor em Lote</span>
         </button>
+        <button type="button" class="nav-item" id="navCatalog">Catálogo GTIN / SIG</button>
         <button type="button" class="nav-item" id="navProjects" data-view="projects">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
@@ -192,8 +193,29 @@
 
           <!-- RIGHT TOOLS PANEL: Rename Rules + Resolution & Format -->
           <div class="tools-panel">
-            <!-- TOOL 1: Rename List -->
             <section class="card">
+              <div class="card-body catalog-stack">
+                <label>Renomear usando
+                  <select id="renameSource">
+                    <option value="rules">Lista De → Para</option>
+                    <option value="catalog" disabled>Catálogo GTIN / SIG</option>
+                  </select>
+                </label>
+                <div class="hidden catalog-stack" id="catalogOptions">
+                  <label>Nome de saída
+                    <select id="catalogPattern">
+                      <option>{gtin}</option><option>{sig}</option><option>{gtin}_{sig}</option>
+                      <option>{sig}_{gtin}</option><option value="custom">Personalizado</option>
+                    </select>
+                  </label>
+                  <input class="hidden" id="catalogTemplate" aria-label="Modelo personalizado" value="{fornecedor}_{sig}_{seq}">
+                  <small>Busca exata pelo nome sem extensão. O modo catálogo vale para esta sessão. Salve fotos explicitamente para mantê-las neste navegador.</small>
+                  <button id="saveVersions" type="button" class="btn btn-secondary">Salvar versões processadas no catálogo</button>
+                </div>
+              </div>
+            </section>
+            <!-- TOOL 1: Rename List -->
+            <section class="card" id="classicRules">
               <div class="card-header">
                 <div class="card-title-group">
                   <span class="step-badge">2</span>
@@ -399,6 +421,48 @@
       </main>
 
       <!-- VIEW 2: PROJECTS MANAGEMENT -->
+      <section class="view-container hidden" id="viewCatalog" aria-label="Catálogo local">
+        <div class="editor-layout">
+          <section class="card">
+            <div class="card-header"><h2>Catálogo local</h2><span id="catalogCount"></span></div>
+            <div class="card-body catalog-stack">
+              <input type="search" id="catalogSearch" aria-label="Buscar no catálogo" placeholder="GTIN, SIG 2000, nome ou fornecedor">
+              <div id="catalogResults"></div>
+              <details>
+                <summary>Importar planilha CSV ou TSV</summary>
+                <p>UTF-8, com cabeçalho. Separe códigos adicionais com | e preserve os zeros à esquerda. A importação cria novos produtos.</p>
+                <code>nome;fornecedor;gtin;sig;gtins;sigs</code>
+                <input type="file" id="catalogSheet" accept=".csv,.tsv,.txt">
+              </details>
+            </div>
+          </section>
+          <div class="tools-panel">
+            <form class="card" id="productForm">
+              <div class="card-header"><h2 id="productHeading">Novo produto</h2>
+                <button type="reset" class="btn btn-secondary btn-sm">Limpar</button></div>
+              <div class="card-body catalog-stack">
+                <label>Nome do produto<input name="name" required maxlength="180"></label>
+                <label>Fornecedor<input name="supplier" maxlength="150"></label>
+                <label>GTIN<input name="gtin" maxlength="64" placeholder="8, 12, 13 ou 14 dígitos"></label>
+                <label>SIG 2000<input name="sig" maxlength="100" placeholder="Ex. 004636-1"></label>
+                <label>Outros GTINs, separados por |<input name="gtins"></label>
+                <label>Outros SIGs deste fornecedor, separados por |<input name="sigs"></label>
+                <label><input type="checkbox" name="internal"> Confirmo que os GTINs inválidos são códigos internos</label>
+                <label class="hidden" id="attachLabel"><input type="checkbox" name="attach"> Salvar também a foto original neste navegador</label>
+                <button class="btn btn-primary" type="submit">Salvar produto</button>
+              </div>
+            </form>
+            <section id="productPhotos" class="card hidden">
+              <div class="card-header"><h2>Fotos e versões</h2></div>
+              <div class="card-body catalog-stack">
+                <label>Adicionar originais neste navegador<input type="file" id="photoFiles" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"></label>
+                <div id="photoList"></div>
+              </div>
+            </section>
+          </div>
+        </div>
+        <p id="catalogMessage" role="status"></p>
+      </section>
       <section class="view-container hidden" id="viewProjects" aria-label="Projetos locais">
         <div class="card">
           <div class="card-header">
@@ -430,6 +494,16 @@
     </div>
   </div>
 
+  <dialog id="catalogConflict" aria-labelledby="conflictTitle">
+    <form method="dialog" class="catalog-stack">
+      <h2 id="conflictTitle">Código já cadastrado</h2>
+      <p id="conflictDetail"></p>
+      <button class="btn btn-secondary" value="open">Abrir produto existente</button>
+      <button class="btn btn-secondary" value="merge">Vincular códigos ao existente</button>
+      <button class="btn btn-primary" value="separate">Confirmar duplicidade intencional</button>
+      <button class="btn btn-ghost" value="cancel" autofocus>Cancelar</button>
+    </form>
+  </dialog>
   <!-- Preview Modal -->
   <div class="modal-backdrop" id="previewModal">
     <div class="modal">
