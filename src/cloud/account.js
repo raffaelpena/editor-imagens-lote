@@ -1,3 +1,8 @@
+import {openEditorDb,IndexedDbProjectRepository} from '../storage/idb.js';
+import {openCatalog,listProducts} from '../catalog/storage.js';
+import {openSyncQueue,scopedQueue} from './sync-queue.js';
+import {scopedRecords} from './sync-records.js';
+import {createSyncExecutor} from './sync-executor.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { publicConfig, createAuth } from './auth.js';
 
@@ -35,6 +40,54 @@ export function setupAccount(navigate) {
       finally{transport?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
     };
   }
+  const local=document.createElement('button');local.type='button';local.textContent='Selecionar dados locais para enviar';buttons.push(local);cloud.append(local);
+  local.onclick=async()=>{
+    const attempt=generation;let db,cat;
+    buttons.forEach(b=>b.disabled=true);result.textContent='Carregando dados locais…';
+    try{
+      db=await openEditorDb();cat=await openCatalog();
+      const projects=await new IndexedDbProjectRepository(db).list();
+      const products=await listProducts(cat);
+      if(attempt!==generation)return;
+      result.replaceChildren();
+      const hint=document.createElement('p');hint.textContent='Selecione registros para copiar ao espaço pessoal. Somente projetos salvos e códigos principais; fotos e códigos adicionais não serão enviados.';result.append(hint);
+      for(const [entity,rows] of [['projects',projects],['products',products]]){
+        for(const row of rows){
+          const button=document.createElement('button');button.type='button';button.textContent='Enviar '+(entity==='projects'?'projeto: ':'produto: ')+row.name;
+          button.onclick=async()=>{
+            if(attempt!==generation||!confirm('Enviar uma cópia deste registro para sua conta atual?'))return;
+            button.disabled=true;let queueDb,transport,records;
+            try{
+              const space=await auth.personalSpace();
+              transport=await auth.syncTransport();
+              queueDb=await openSyncQueue();
+              if(attempt!==generation)return;
+              records=scopedRecords(queueDb,space.owner_id,space.id);
+              const data=entity==='projects'?{name:row.name,snapshot:row}:{name:row.name,supplier:row.supplier,primary_gtin:row.gtin||null,primary_sig_code:row.sig||null};
+              await records.stage(entity,row.id,data,0,crypto.randomUUID());
+              if(attempt===generation)button.textContent='Preparado: '+row.name+' (use Enviar fila)';
+            }catch{if(attempt===generation){button.textContent='Falha ao preparar: '+row.name;button.disabled=false;}}
+            finally{records?.close();queueDb?.close();transport?.close();}
+          };
+          const line=document.createElement('p');line.append(button);result.append(line);
+        }
+      }
+    }catch{if(attempt===generation)result.textContent='Não foi possível ler os dados locais.';}
+    finally{db?.close();cat?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+  };
+  const send=document.createElement('button');send.type='button';send.textContent='Enviar fila da minha conta';buttons.push(send);cloud.append(send);
+  send.onclick=async()=>{
+    const attempt=generation;let db,transport,executor;
+    buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fila…';
+    try{
+      const space=await auth.personalSpace();transport=await auth.syncTransport();db=await openSyncQueue();
+      if(attempt!==generation)return;
+      executor=createSyncExecutor(scopedQueue(db,space.owner_id,space.id),transport);
+      const outcomes=await executor.run();
+      if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' confirmados; '+outcomes.filter(x=>x.status!=='confirmed').length+' pendentes.';
+    }catch{if(attempt===generation)result.textContent='Envio interrompido. Confira a fila novamente.';}
+    finally{executor?.close();transport?.close();db?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+  };
   cloud.prepend(heading);cloud.append(result);status.after(cloud);
   function reset(text) {
     generation++;cloud.classList.add('hidden');result.replaceChildren();buttons.forEach(b=>b.disabled=false);

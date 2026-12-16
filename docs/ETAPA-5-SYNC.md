@@ -25,3 +25,6 @@ Criação por UUID estável sem upsert. Após falha, leitura confirma somente es
 
 ## Consulta na interface
 Conta autenticada pode consultar os primeiros 50 projetos ou produtos pessoais. Somente leitura, sem importação automática; resultados limpos no logout. Paginação adicional, envio pela interface, mídia e validação real pendentes.
+
+## Envio manual inicial
+Interface permite preparar cópia de projeto salvo ou produto (somente códigos principais), com confirmação individual, e executar fila explicitamente. Criação somente, sem atualização automática de registros existentes. Fotos, aliases, importação e testes reais da interface pendentes. Dados locais continuam intactos.
