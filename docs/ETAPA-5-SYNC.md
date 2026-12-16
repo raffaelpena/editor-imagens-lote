@@ -43,3 +43,6 @@ Banco v3 adiciona mediaJobs por escopo; Blob e metadados persistem até confirma
 
 ## Interface experimental de mídia
 Produtos remotos exibem fotos paginadas, seleção explícita de arquivos originais e envio manual da fila. Download verificado para arquivo do usuário. Não importa fotos no catálogo legado, não aloca versões automaticamente, não elimina órfãos. Requer validação de navegador e serviço antes de merge.
+
+## Cópia explícita para editor local
+Registros baixados podem ser copiados mediante aviso de que o perfil local é compartilhado. Projetos recebem novo ID; produtos passam pela validação e detecção de conflitos do catálogo. Não há vínculo bidirecional automático, aliases ou fotos nesta cópia. Recarregar editor após salvar alterações locais. Validação E2E pendente.

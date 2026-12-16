@@ -1,6 +1,7 @@
 import {scopedMediaQueue,createMediaExecutor} from './media-queue.js';
 import {openEditorDb,IndexedDbProjectRepository} from '../storage/idb.js';
-import {openCatalog,listProducts} from '../catalog/storage.js';
+import {product as normalizeProduct} from '../catalog/model.js';
+import {openCatalog,listProducts,saveProducts} from '../catalog/storage.js';
 import {openSyncQueue,scopedQueue} from './sync-queue.js';
 import {scopedRecords} from './sync-records.js';
 import {createSyncExecutor} from './sync-executor.js';
@@ -183,7 +184,29 @@ export function setupAccount(navigate) {
       if(attempt!==generation)return;
       result.replaceChildren();
       for(const row of rows.filter(r=>r.source==='remote')){
-        const line=document.createElement('p');line.textContent=row.entity+' · '+row.payload.name;result.append(line);
+        const line=document.createElement('p');line.textContent=row.entity+' · '+row.payload.name+' ';result.append(line);
+        const copy=document.createElement('button');copy.type='button';copy.textContent='Copiar para editor local';line.append(copy);
+        copy.onclick=async()=>{
+          if(attempt!==generation||!confirm('Criar uma cópia no editor local? Ela ficará acessível a qualquer pessoa que use este perfil do navegador.'))return;
+          copy.disabled=true;let localDb;
+          try{
+            await auth.personalSpace();
+            if(attempt!==generation)return;
+            if(row.entity==='projects'){
+              localDb=await openEditorDb();
+              if(attempt!==generation)return;
+              await new IndexedDbProjectRepository(localDb).create({name:row.payload.name,snapshot:row.payload.snapshot});
+            }else if(row.entity==='products'){
+              const p=row.payload;
+              const entry=normalizeProduct({name:p.name,supplier:p.supplier||'',gtin:p.primary_gtin||'',sig:p.primary_sig_code||''});
+              localDb=await openCatalog();
+              if(attempt!==generation)return;
+              await saveProducts(localDb,[entry]);
+            }else throw Error('Entidade inválida');
+            if(attempt===generation)copy.textContent='Copiado — recarregue o editor';
+          }catch{if(attempt===generation){copy.textContent='Falha ou conflito local';copy.disabled=false;}}
+          finally{localDb?.close();}
+        };
       }
       if(!result.childNodes.length)result.textContent='Nenhum registro baixado.';
     }catch{if(attempt===generation)result.textContent='Não foi possível consultar os registros baixados.';}

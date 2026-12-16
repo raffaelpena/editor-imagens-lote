@@ -16,7 +16,9 @@ export function createSyncTransport(config,identity,getToken,request=fetch) {
       signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])
     });
     if(!response.ok) throw Object.assign(Error('Falha de sincronização'),{status:response.status});
-    return response.json();
+    const result=await response.json();
+    if(controller.signal.aborted)throw Error('Sessão encerrada');
+    return result;
   }
   function filter(id) {
     if(!uuid.test(id)) throw Error('ID inválido');
