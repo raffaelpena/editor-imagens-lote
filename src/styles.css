@@ -306,7 +306,7 @@ body {
 /* Editor 2-column desktop layout: Workspace (left, fluid) + Tools Panel (right, 430px) */
 .editor-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 430px;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 28%);
   gap: 16px;
   align-items: start;
 }
@@ -325,7 +325,7 @@ body {
   flex-wrap: wrap;
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1100px) {
   .editor-layout {
     grid-template-columns: 1fr;
   }
@@ -398,18 +398,6 @@ body {
   gap: 9px;
 }
 
-.step-badge {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 700;
-  font-size: 0.8rem;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
 
 .card-title {
   font-size: 0.94rem;
@@ -1451,3 +1439,45 @@ input[type="color"] {
   margin: 10px 0;
 }
 .cloud-panel summary { cursor: pointer; font-weight: 600; }
+
+/* Batch workspace */
+.editor-layout .card { min-width: 0; }
+.editor-layout .card-header { min-height: 54px; }
+.editor-layout .dropzone {
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+}
+.editor-layout .dropzone:is(:hover, .dragover) { border-color: var(--primary); }
+.dropzone-actions .btn { min-height: 36px; }
+.editor-layout .image-list:has(> .empty-state) {
+  display: grid;
+  align-items: center;
+  min-height: 170px;
+}
+.image-list .empty-state strong {
+  display: block;
+  color: var(--text);
+  font-size: 1rem;
+}
+.image-list .empty-state p { margin-top: 4px; }
+.tools-panel textarea.code-area { min-height: 125px; }
+.editor-layout :is(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.editor-layout details:is(#importIssues, #zipIssues) {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.editor-layout details ul { padding-inline-start: 22px; }
+
+@media (max-width: 640px) {
+  #viewEditor { padding-inline: 12px; }
+  .editor-layout .dropzone-actions { width: 100%; }
+  .editor-layout .dropzone-actions .btn { flex: 1 1 auto; }
+  .editor-layout .search-input { width: 100%; }
+  .editor-layout .export-actions { width: 100%; }
+  .editor-layout .export-actions .btn { flex: 1 1 auto; }
+}
