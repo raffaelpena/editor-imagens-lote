@@ -1,5 +1,5 @@
 import {syncScope} from './sync-model.js';
-import {mediaPath,photoHash} from './media.js';
+import {mediaPath,photoHash,validatePhoto} from './media.js';
 export function scopedMediaQueue(db,userId,workspaceId){
  const scope=syncScope(userId,workspaceId);
  function tx(mode,op){
@@ -11,7 +11,7 @@ export function scopedMediaQueue(db,userId,workspaceId){
  }
  return {
   async stage(productId,role,blob,fileName,{version=1,parentId=null}={}){
-   if(!(blob instanceof Blob)||blob.size<1||blob.size>10*1024*1024)throw Error('Foto inválida');
+   await validatePhoto(blob);
    if(typeof fileName!=='string'||!fileName.trim()||fileName.length>255||/[\\/\x00-\x1f]/.test(fileName)||!Number.isSafeInteger(version)||version<1||(parentId!==null&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parentId)))throw Error('Metadados inválidos');
    const hash=await photoHash(blob);
    const id=mediaPath(workspaceId,productId,role,hash,blob.type);

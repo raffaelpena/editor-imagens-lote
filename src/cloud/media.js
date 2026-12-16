@@ -1,6 +1,25 @@
 import {syncScope} from './sync-model.js';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const extensions={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp'};
+export async function validatePhoto(blob) {
+  if (!(blob instanceof Blob) || blob.size < 1 || blob.size > 10 * 1024 * 1024) {
+    throw Error('A foto deve ter entre 1 byte e 10 MiB');
+  }
+  const bytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+  const startsWith = (...signature) => signature.every((byte, i) => bytes[i] === byte);
+  const header = String.fromCharCode(...bytes);
+  const signatures = {
+    'image/jpeg': startsWith(0xff, 0xd8, 0xff),
+    'image/png': startsWith(137, 80, 78, 71, 13, 10, 26, 10),
+    'image/gif': header.startsWith('GIF87a') || header.startsWith('GIF89a'),
+    'image/bmp': bytes.length >= 14 && header.startsWith('BM'),
+    'image/webp': header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP'
+      && ['VP8 ', 'VP8L', 'VP8X'].includes(header.slice(12, 16)),
+  };
+  if (!Object.hasOwn(signatures, blob.type) || !signatures[blob.type]) {
+    throw Error('O conteúdo da foto não corresponde ao formato declarado');
+  }
+}
 export async function photoHash(blob){
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
 }
@@ -57,7 +76,7 @@ export function createMediaTransport(config,identity,getToken,request=fetch){
       }
     },
     async uploadObject(productId,role,blob){
-      if(!(blob instanceof Blob)||blob.size<1||blob.size>10*1024*1024)throw Error('Foto deve ter até 10 MiB');
+      await validatePhoto(blob);
       const hash=await photoHash(blob);
       const path=mediaPath(workspaceId,productId,role,hash,blob.type);
       const asset={workspace_id:workspaceId,product_id:productId,asset_role:role,sha256_hash:hash,mime_type:blob.type,size_bytes:blob.size,storage_path:path};
