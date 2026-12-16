@@ -1399,3 +1399,55 @@ input[type="color"] {
 
 .account-panel { max-width: 520px; margin: 24px auto; line-height: 1.55; overflow-wrap: anywhere; }
 .account-panel fieldset { border: 0; padding: 0; margin: 0; }
+
+.cloud-panel {
+  max-width: 850px;
+  margin: 24px auto;
+  padding: clamp(14px, 3vw, 24px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.cloud-panel :is(input, select) {
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+.cloud-panel button { margin: 4px; }
+.cloud-panel :is(button, input, select):focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+.team-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.cloud-panel :is(.team-actions, .team-manager) fieldset {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.cloud-panel :is(.team-actions, .team-manager) label,
+.cloud-panel :is(.team-actions, .team-manager) input {
+  display: block;
+  width: 100%;
+}
+.team-manager:not(:empty) {
+  border-top: 1px solid var(--border);
+  padding: 16px 0;
+}
+.cloud-panel details {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+}
+.cloud-panel summary { cursor: pointer; font-weight: 600; }

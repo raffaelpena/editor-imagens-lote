@@ -43,3 +43,17 @@ jobs:
 
       - name: Run real browser E2E tests (Headless Chrome)
         run: node --test tests/e2e-browser.test.mjs
+
+  browser-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser audit tools
+        run: |
+          npm install --prefix tests/browser-tools --no-save --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          node tests/browser-tools/node_modules/playwright/cli.js install --with-deps chromium firefox webkit
+      - name: Audit 120 images and offline in three browsers
+        run: node tests/browser-audit.mjs

@@ -34,7 +34,7 @@ export function setupAccount(navigate) {
   }
   let timer, generation=0;
   const cloud=document.createElement('section');
-  cloud.className='hidden';
+  cloud.className='cloud-panel hidden';
   const heading=document.createElement('h3'); heading.textContent='Registros na nuvem';
   const result=document.createElement('div');
   const buttons=[];
@@ -392,7 +392,9 @@ export function setupAccount(navigate) {
     }
   };
   const teamActions = document.createElement('div');
+  teamActions.className = 'team-actions';
   const teamManager = document.createElement('div');
+  teamManager.className = 'team-manager';
   const memberRoles = [['viewer','Leitor'], ['editor','Editor'], ['admin','Administrador']];
   const makeButton = label => {
     const button = document.createElement('button');
