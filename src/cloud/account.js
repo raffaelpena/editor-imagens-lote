@@ -27,6 +27,11 @@ export function setupAccount(navigate) {
   scopeStatus.setAttribute('aria-live', 'polite');
   const personalOption = new Option('Pessoal', '');
   scopeSelect.add(personalOption);
+  function sharingDestination() {
+    return scopeSelect.value
+      ? 'a equipe «' + scopeSelect.selectedOptions[0].textContent + '»'
+      : 'seu espaço pessoal';
+  }
   let timer, generation=0;
   const cloud=document.createElement('section');
   cloud.className='hidden';
@@ -87,7 +92,7 @@ export function setupAccount(navigate) {
       const picker=document.createElement('input');picker.type='file';picker.accept='image/jpeg,image/png,image/webp,image/gif,image/bmp';picker.multiple=true;result.append(picker);
       const stage=document.createElement('button');stage.type='button';stage.textContent='Preparar fotos originais';result.append(stage);
       stage.onclick=async()=>{
-        if(attempt!==generation||!picker.files.length||!confirm('Preparar fotos para envio à sua conta?'))return;
+        if(attempt!==generation||!picker.files.length||!confirm('Preparar fotos para compartilhar com ' + sharingDestination() + '?'))return;
         let db;stage.disabled=true;let count=0;
         try{
           const space=await auth.activeSpace();db=await openSyncQueue();
@@ -173,6 +178,7 @@ export function setupAccount(navigate) {
   }
   const mediaSend=document.createElement('button');mediaSend.type='button';mediaSend.textContent='Enviar fila de fotos';buttons.push(mediaSend);cloud.append(mediaSend);
   mediaSend.onclick=async()=>{
+    if(scopeSelect.value && !confirm('Enviar as fotos preparadas para ' + sharingDestination() + '?'))return;
     const attempt=generation;let db,transport,executor;
     buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fotos…';
     try{
@@ -194,12 +200,12 @@ export function setupAccount(navigate) {
       const products=await listProducts(cat);
       if(attempt!==generation)return;
       result.replaceChildren();
-      const hint=document.createElement('p');hint.textContent='Selecione registros para copiar ao espaço pessoal. Somente projetos salvos e códigos principais; fotos e códigos adicionais não serão enviados.';result.append(hint);
+      const hint=document.createElement('p');hint.textContent='Destino: ' + sharingDestination() + '. Selecione projetos salvos ou produtos com códigos principais.';result.append(hint);
       for(const [entity,rows] of [['projects',projects],['products',products]]){
         for(const row of rows){
           const button=document.createElement('button');button.type='button';button.textContent='Enviar '+(entity==='projects'?'projeto: ':'produto: ')+row.name;
           button.onclick=async()=>{
-            if(attempt!==generation||!confirm('Enviar uma cópia deste registro para sua conta atual?'))return;
+            if(attempt!==generation||!confirm('Preparar uma cópia deste registro para compartilhar com ' + sharingDestination() + '?'))return;
             button.disabled=true;let queueDb,transport,records;
             try{
               const space=await auth.activeSpace();
@@ -221,6 +227,7 @@ export function setupAccount(navigate) {
   };
   const send=document.createElement('button');send.type='button';send.textContent='Enviar fila deste espaço';buttons.push(send);cloud.append(send);
   send.onclick=async()=>{
+    if(scopeSelect.value && !confirm('Enviar os registros preparados para ' + sharingDestination() + '?'))return;
     const attempt=generation;let db,transport,executor;
     buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fila…';
     try{
