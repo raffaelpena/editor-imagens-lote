@@ -1132,8 +1132,8 @@ function renderImages() {
     el.exportSummary.textContent = 'Adicione imagens para habilitar o download.';
     el.imageList.innerHTML = `
       <div class="empty-state">
-        Nenhuma imagem carregada ainda.<br />
-        Adicione suas fotos acima e configure as regras <strong>De &rarr; Para</strong> ou resolução no painel de ferramentas ao lado.
+        <strong>Nenhuma imagem no lote</strong>
+        <p>Selecione imagens ou uma pasta para começar.</p>
       </div>
     `;
     return;
