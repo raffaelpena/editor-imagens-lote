@@ -1,0 +1,12 @@
+# Etapa 5 — Sincronização
+## Contrato inicial (5.1)
+- Editor local permanece independente de autenticação e rede.
+- Nenhum dado local existente será associado automaticamente à conta: seleção e consentimento explícitos.
+- Metadados de sincronização e fila devem ser separados por usuário e workspace; nunca armazenar tokens.
+- Reconciliação em três vias (local, remoto, última base confirmada); divergências exigem decisão humana. Ausência remota não prova exclusão: confirmar tombstones e paginação antes de reconciliar.
+- Escritas remotas devem usar versão esperada, sem upsert cego; criação com UUID estável e confirmação antes de repetir.
+- Projetos e produtos primeiro; códigos e arquivos em operações dependentes. Upload explícito, hash, compensação de falhas e URLs assinadas.
+- Logout cancela operações pendentes em memória; fila persistida não pode ser executada por outra identidade.
+- Dados locais atuais são compartilhados pelo perfil do navegador: não importar dados privados da nuvem nesse armazenamento sem isolamento por conta.
+## Estado
+Modelo puro de reconciliação e chave de escopo adicionados com testes. Ainda não conectado à interface, IndexedDB ou API. Próximo passo: armazenamento isolado e transporte autenticado com controle de versão. Nenhuma migração ou upload nesta subetapa.
