@@ -27,3 +27,24 @@ O teste de SQL não se conecta ao Supabase. Valida políticas com duas identidad
 - Confirmar cadastro, login e saída com duas contas de teste em perfis distintos e consultar os espaços pessoais via API.
 - Verificar com tokens de usuário que cada conta só acessa o próprio produto e seus arquivos. Validar upload, download por URL assinada, expiração, bloqueio entre contas e remoção pelo proprietário. Excluir arquivos antes dos produtos vinculados.
 - Repetir o fluxo offline com a configuração ativa. Verificar também o retorno ao modo local após a sessão expirar.
+
+## Homologação no PAPADOG — 2026-12-16
+
+Projeto PAPADOG, região us-east-1, reativado e confirmado como ACTIVE_HEALTHY.
+Antes da aplicação, não havia tabelas públicas, usuários nem buckets.
+A migração inicial foi aplicada pela Management API, com HTTP 200.
+A consulta posterior confirmou RLS nas nove tabelas e o bucket product-media privado.
+
+Foram executadas 21 verificações reais por HTTP: criação temporária de duas contas,
+login por senha, consulta dos espaços pessoais, inserção e leitura pelo proprietário,
+negação de leitura e inserção de produtos por outra conta, acesso anônimo negado,
+upload, download, criação de URL assinada pelo proprietário, negação de assinatura e
+leitura pela outra conta, exclusão de teste e logout. Os usuários temporários foram
+excluídos e a consulta final confirmou zero usuários, espaços, produtos e objetos.
+A expiração e abertura de URL assinada não foram testadas nesta rodada.
+A confirmação de cadastro por e-mail permanece habilitada e precisa ser validada
+quando a URL definitiva de implantação for configurada.
+
+O cliente passa a usar exclusivamente a chave publishable do PAPADOG.
+Nenhuma credencial administrativa foi incluída no repositório.
+O editor ainda não sincroniza produtos, projetos ou fotos automaticamente.
