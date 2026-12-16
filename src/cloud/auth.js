@@ -1,3 +1,4 @@
+import {createMediaTransport} from './media.js';
 import { createSyncTransport } from './sync-transport.js';
 export function publicConfig(url, key) {
   if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(url)) return null;
@@ -68,6 +69,14 @@ export function createAuth(config, request = fetch) {
       if (!current || session !== current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
       const transport = createSyncTransport(config, {userId:current.user.id, workspaceId:space.id},
         () => session === current && Date.now() < current.expiresAt ? current.access_token : null, request);
+      transports.add(transport);
+      return transport;
+    },
+    async mediaTransport() {
+      const current=session;
+      const space=await this.personalSpace();
+      if(!current||session!==current||Date.now()>=current.expiresAt)throw Error('Entre novamente.');
+      const transport=createMediaTransport(config,{userId:current.user.id,workspaceId:space.id},()=>session===current&&Date.now()<current.expiresAt?current.access_token:null,request);
       transports.add(transport);
       return transport;
     },
