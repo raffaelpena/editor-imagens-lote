@@ -37,3 +37,6 @@ Bucket privado, caminho por workspace/produto/papel/hash, upload sem upsert, lim
 
 ## Metadados de mídia
 Registro explícito em product_assets, consulta paginada, versão e parent_asset_id informados pelo chamador. Repetição após falha confirma metadados idênticos por storage_path, sem sobrescrever. Upload e registro não são transação única: ainda é necessário journal persistente e reconciliação de órfãos. Não habilitado na interface.
+
+## Fila persistente de mídia
+Banco v3 adiciona mediaJobs por escopo; Blob e metadados persistem até confirmação de objeto e registro. Repetição usa caminho por hash e registro idempotente. Sem exclusão automática de órfãos, sem garantia contra concorrência entre abas, sem alocação automática de versão. Teste simulado do executor; IndexedDB real e interface pendentes.
