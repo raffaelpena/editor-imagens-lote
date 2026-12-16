@@ -49,6 +49,7 @@
           <span>Projetos</span>
           <span class="nav-count" id="navProjectsCount">0</span>
         </button>
+        <button type="button" class="nav-item" id="navAccount"><span id="accountLabel">Conta e equipe</span></button>
       </nav>
 
       <div class="sidebar-section sidebar-recent">
@@ -421,6 +422,24 @@
       </main>
 
       <!-- VIEW 2: PROJECTS MANAGEMENT -->
+      <section class="view-container hidden" id="viewAccount" aria-label="Conta e equipe">
+        <div class="card account-panel">
+          <div class="card-header"><h2>Conta e equipe</h2><span class="badge badge-gray">Editor local</span></div>
+          <div class="card-body catalog-stack">
+            <p id="accountStatus" role="status">A conexão com o Supabase ainda não foi configurada. Você pode usar o editor e o catálogo sem entrar.</p>
+            <form id="accountForm" class="hidden">
+              <fieldset class="catalog-stack">
+                <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+                <label>Senha<input name="password" type="password" autocomplete="current-password" required></label>
+                <button class="btn btn-primary" type="submit" value="login">Entrar</button>
+                <button class="btn btn-secondary" type="submit" value="signup">Criar conta</button>
+              </fieldset>
+            </form>
+            <button id="accountLeave" class="btn btn-secondary hidden" type="button">Sair desta sessão</button>
+            <small>O login é opcional e termina ao recarregar. Projetos e fotos ficam neste perfil do navegador, visíveis a quem usa o mesmo perfil, inclusive após sair. O editor não envia esses arquivos para a nuvem.</small>
+          </div>
+        </div>
+      </section>
       <section class="view-container hidden" id="viewCatalog" aria-label="Catálogo local">
         <div class="editor-layout">
           <section class="card">

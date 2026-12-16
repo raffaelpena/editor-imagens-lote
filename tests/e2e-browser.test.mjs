@@ -492,6 +492,17 @@ function editorSuite(offline) {
     }))`), [[192, 192], [512, 512]]);
   });
 
+  test('Account view is optional and does not block local editing', async () => {
+    const result = await evaluate(`(() => {
+      navAccount.click();
+      const visible = viewAccount.offsetWidth > 0 && viewEditor.offsetWidth === 0;
+      const notice = accountStatus.textContent;
+      navEditor.click();
+      return [visible, notice.length > 0, viewEditor.offsetWidth > 0];
+    })()`);
+    assert.deepEqual(result, [true,true,true]);
+  });
+
   test('2. Multiple real images import with accurate natural dimensions', async () => {
     const doc = await cdp.send('DOM.getDocument', { depth: -1 }, sessionId);
     const { nodeId } = await cdp.send(

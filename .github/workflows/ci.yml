@@ -21,6 +21,14 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Check optional cloud authentication
+        run: node --test tests/auth.test.mjs
+
+      - name: Test migration and RLS with embedded PostgreSQL
+        run: |
+          npm install --prefix supabase/tests --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.6.3
+          node supabase/tests/local.mjs
+
       - name: Run core regression tests
         run: node --test tests/regression.test.mjs
 

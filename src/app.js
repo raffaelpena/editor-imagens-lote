@@ -1,3 +1,4 @@
+import { setupAccount } from './cloud/account.js';
 import { setupCatalog } from './catalog/ui.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
@@ -210,6 +211,8 @@ function closeMobileSidebar() {
 
 function setActiveView(view) {
   state.activeView = view;
+  document.getElementById('viewAccount').classList.toggle('hidden', view !== 'account');
+  document.getElementById('navAccount').classList.toggle('active', view === 'account');
   const isEditor = view === 'editor';
   el.viewEditor.classList.toggle('hidden', !isEditor);
   el.viewProjects.classList.toggle('hidden', view !== 'projects');
@@ -1456,6 +1459,7 @@ const catalog = setupCatalog({
   addFiles, download: triggerBlobDownload, versions: processedVersions,
 });
 
+setupAccount(setActiveView);
 initApp();
 
 async function registerOfflineEditor() {

@@ -1396,3 +1396,6 @@ input[type="color"] {
 }
 #catalogConflict::backdrop { background: rgb(15 23 42 / 48%); }
 .img-row.skipped:has(.catalog-error) { opacity: 1; }
+
+.account-panel { max-width: 520px; margin: 24px auto; line-height: 1.55; overflow-wrap: anywhere; }
+.account-panel fieldset { border: 0; padding: 0; margin: 0; }
