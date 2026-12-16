@@ -1,0 +1,59 @@
+name: CI — Regression & E2E Tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check optional cloud authentication
+        run: node --test tests/auth.test.mjs tests/sync-model.test.mjs tests/sync-transport.test.mjs tests/sync-auth.test.mjs tests/sync-records.test.mjs tests/sync-executor.test.mjs tests/media.test.mjs tests/media-queue.test.mjs
+
+      - name: Test migration and RLS with embedded PostgreSQL
+        run: |
+          npm install --prefix supabase/tests --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.6.3
+          node supabase/tests/local.mjs
+
+      - name: Run core regression tests
+        run: node --test tests/regression.test.mjs
+
+      - name: Run local catalog tests
+        run: node --test tests/catalog.test.mjs
+
+      - name: Run project management unit tests
+        run: node --test tests/projects.test.mjs
+
+      - name: Run IndexedDB persistence and migration tests
+        run: node --test tests/idb.test.mjs
+
+      - name: Run real browser E2E tests (Headless Chrome)
+        run: node --test tests/e2e-browser.test.mjs
+
+  browser-audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser audit tools
+        run: |
+          npm install --prefix tests/browser-tools --no-save --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          node tests/browser-tools/node_modules/playwright/cli.js install --with-deps chromium firefox webkit
+      - name: Audit 120 images and offline in three browsers
+        run: node tests/browser-audit.mjs

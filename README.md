@@ -1,19 +1,44 @@
-# Renomear & Redimensionar Imagens em Lote
+# Editor de Imagens em Lote
 
-Ferramenta web 100% local (roda diretamente no navegador, sem enviar imagens para servidores) para **renomear imagens em lote** usando uma lista `De → Para` e **alterar a resolução/formato** de várias fotos de uma vez.
+Editor web para renomear, redimensionar e converter imagens no navegador.
+O processamento local funciona sem conta. Projetos e catálogo local são salvos
+no perfil do navegador. As imagens importadas para o editor permanecem na sessão.
 
-🔗 **Acesse online:** https://raffaelpena.github.io/editor-imagens-lote/
+## Uso
 
-## Recursos
+Abra o [editor publicado](https://raffaelpena.github.io/editor-imagens-lote/).
+Importe imagens, configure as regras De → Para ou escolha o catálogo GTIN/SIG,
+ajuste resolução e formato e baixe o ZIP ou relatório CSV. O catálogo permite
+cadastrar fornecedores, códigos alternativos e fotos.
 
-- **Lista De → Para**:
-  - Modo **Lado a Lado** (Nomes Atuais na esquerda e Novos Nomes na direita) ou **Colar do Excel** (2 colunas separadas por Tab, espaço, `;`, `,` ou `->`).
-  - Limpeza automática de espaços extras e correspondência automática com ou sem extensão.
-  - Opção de substituição parcial (prefixo/sufixo), inversão de colunas (`De ↔ Para`) e edição manual na prévia.
-- **Redimensionamento e Formato**:
-  - Atalhos rápidos (`500×500`, `800×800`, `1000×1000`, `1200×1200`, `1920×1080`, `50%`) ou dimensões personalizadas.
-  - Modos: Manter proporção, Tamanho exato com fundo (ideal para e-commerce), Cortar (Cover), Esticar ou Escala (%).
-  - Conversão opcional para JPG, PNG ou WebP com controle de qualidade.
-- **Exportação**:
-  - Download em lote em um único arquivo `.ZIP` gerado localmente no navegador.
-  - Download individual de imagens e relatório `.CSV` com o mapeamento `De → Para`.
+Após aparecer **Editor disponível offline**, o navegador pode reabrir o editor
+sem rede neste endereço. Limpar os dados do site pode apagar projetos, catálogo
+e fotos locais. Exporte os resultados antes de fechar o lote.
+
+## Conta e equipe
+
+Em **Conta e equipe**, entre para acessar o espaço pessoal ou uma equipe.
+O proprietário cria equipes e gera códigos de convite para e-mails confirmados.
+Compartilhe o código com o destinatário. A sincronização exige seleção e envio
+explícitos. Fotos enviadas ficam no bucket privado do espaço. A tela permite
+revisar conflitos, consultar versões e recuperar uploads sem registro.
+
+## Desenvolvimento
+
+Sirva a pasta por HTTP, por exemplo com `python3 -m http.server`.
+Execute os testes com Node.js 22 ou superior.
+
+```sh
+node --test tests/*.test.mjs
+npm install --prefix tests/browser-tools --no-save --ignore-scripts playwright@1.56.1
+node tests/browser-tools/node_modules/playwright/cli.js install chromium firefox webkit
+node tests/browser-audit.mjs
+```
+
+A suíte E2E principal requer Chrome/Chromium instalado. A auditoria de navegadores
+processa 120 imagens e verifica o ZIP e a reabertura offline em Chromium, Firefox
+e WebKit. O CI instala as dependências de teste e executa as duas suítes.
+
+As migrações do Supabase ficam em `supabase/migrations`. A configuração pública
+do cliente fica em `src/cloud/config.js`. Consulte os relatórios em `docs/`
+para os procedimentos de acesso e validação.
