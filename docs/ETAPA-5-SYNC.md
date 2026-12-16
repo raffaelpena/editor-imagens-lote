@@ -46,3 +46,9 @@ Produtos remotos exibem fotos paginadas, seleção explícita de arquivos origin
 
 ## Cópia explícita para editor local
 Registros baixados podem ser copiados mediante aviso de que o perfil local é compartilhado. Projetos recebem novo ID; produtos passam pela validação e detecção de conflitos do catálogo. Não há vínculo bidirecional automático, aliases ou fotos nesta cópia. Recarregar editor após salvar alterações locais. Validação E2E pendente.
+
+## Entrega da Etapa 5
+A revisão de conflitos compara o snapshot pendente e o registro remoto. A resolução usa a versão exibida como condição de escrita. Fotos recebem versão por produto e papel no PostgreSQL. A recuperação dentro do produto verifica tamanho, assinatura e SHA-256 antes de registrar o objeto existente. A migração `20261216171933_editor_media_recovery.sql` e o teste com duas contas temporárias foram executados no PAPADOG.
+
+## Início da Etapa 6
+A conta abre no espaço pessoal e pode selecionar uma equipe da qual a pessoa já participa. A mudança fecha transportes do espaço anterior, limpa a visualização e usa a conta autenticada e o espaço escolhido nas chaves das filas locais. As permissões de leitura e escrita continuam aplicadas pelo RLS. Criação de equipes, convites e administração de membros ainda pendentes.

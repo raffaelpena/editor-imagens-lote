@@ -19,16 +19,25 @@ export function setupAccount(navigate) {
   if (!config) return;
 
   const auth = createAuth(config);
+  const scopeLabel = document.createElement('label');
+  scopeLabel.textContent = 'Espaço de trabalho ';
+  const scopeSelect = document.createElement('select');
+  scopeLabel.append(scopeSelect);
+  const scopeStatus = document.createElement('p');
+  scopeStatus.setAttribute('aria-live', 'polite');
+  const personalOption = new Option('Pessoal', '');
+  scopeSelect.add(personalOption);
   let timer, generation=0;
   const cloud=document.createElement('section');
   cloud.className='hidden';
   const heading=document.createElement('h3'); heading.textContent='Registros na nuvem';
   const result=document.createElement('div');
   const buttons=[];
+  const offsets = {projects:0,products:0};
   for(const [entity,label] of [['projects','Consultar projetos'],['products','Consultar produtos']]){
     const button=document.createElement('button');button.type='button';button.textContent=label;buttons.push(button);cloud.append(button);
-    let offset=0;
     button.onclick=async()=>{
+      const offset = offsets[entity];
       const attempt=generation;let transport;
       buttons.forEach(b=>b.disabled=true);result.textContent='Consultando…';
       try{
@@ -49,9 +58,9 @@ export function setupAccount(navigate) {
             if(attempt!==generation)return;
             save.disabled=true;let db,records;
             try{
-              const space=await auth.personalSpace();db=await openSyncQueue();
+              const space=await auth.activeSpace();db=await openSyncQueue();
               if(attempt!==generation)return;
-              records=scopedRecords(db,space.owner_id,space.id);
+              records=scopedRecords(db,space.userId,space.id);
               await records.importRemote(entity,row);
               if(attempt===generation)save.textContent='Baixado';
             }catch{if(attempt===generation){save.textContent='Já existe ou falha ao baixar';save.disabled=false;}}
@@ -60,7 +69,7 @@ export function setupAccount(navigate) {
         }
         for(const [label,delta,enabled] of [['Anterior',-50,offset>0],['Próxima',50,rows.length===50]]){
           const page=document.createElement('button');page.type='button';page.textContent=label;page.disabled=!enabled;
-          page.onclick=()=>{if(attempt===generation){offset+=delta;button.click();}};result.append(page);
+          page.onclick=()=>{if(attempt===generation){offsets[entity]+=delta;button.click();}};result.append(page);
         }
       }catch{if(attempt===generation)result.textContent='Não foi possível consultar a nuvem.';}
       finally{transport?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
@@ -81,9 +90,9 @@ export function setupAccount(navigate) {
         if(attempt!==generation||!picker.files.length||!confirm('Preparar fotos para envio à sua conta?'))return;
         let db;stage.disabled=true;let count=0;
         try{
-          const space=await auth.personalSpace();db=await openSyncQueue();
+          const space=await auth.activeSpace();db=await openSyncQueue();
           if(attempt!==generation)return;
-          const queue=scopedMediaQueue(db,space.owner_id,space.id);
+          const queue=scopedMediaQueue(db,space.userId,space.id);
           for(const file of Array.from(picker.files)){
             if(attempt!==generation)break;
             await queue.stage(product.id,'original',file,file.name);count++;
@@ -167,9 +176,9 @@ export function setupAccount(navigate) {
     const attempt=generation;let db,transport,executor;
     buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fotos…';
     try{
-      const space=await auth.personalSpace();transport=await auth.mediaTransport();db=await openSyncQueue();
+      const space=await auth.activeSpace();transport=await auth.mediaTransport();db=await openSyncQueue();
       if(attempt!==generation)return;
-      executor=createMediaExecutor(scopedMediaQueue(db,space.owner_id,space.id),transport);
+      executor=createMediaExecutor(scopedMediaQueue(db,space.userId,space.id),transport);
       const outcomes=await executor.run();
       if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' fotos confirmadas; '+outcomes.filter(x=>x.status==='pending').length+' pendentes.';
     }catch{if(attempt===generation)result.textContent='Envio interrompido. Tente novamente.';}
@@ -193,11 +202,11 @@ export function setupAccount(navigate) {
             if(attempt!==generation||!confirm('Enviar uma cópia deste registro para sua conta atual?'))return;
             button.disabled=true;let queueDb,transport,records;
             try{
-              const space=await auth.personalSpace();
+              const space=await auth.activeSpace();
               transport=await auth.syncTransport();
               queueDb=await openSyncQueue();
               if(attempt!==generation)return;
-              records=scopedRecords(queueDb,space.owner_id,space.id);
+              records=scopedRecords(queueDb,space.userId,space.id);
               const data=entity==='projects'?{name:row.name,snapshot:row}:{name:row.name,supplier:row.supplier,primary_gtin:row.gtin||null,primary_sig_code:row.sig||null};
               await records.stage(entity,row.id,data,0,crypto.randomUUID());
               if(attempt===generation)button.textContent='Preparado: '+row.name+' (use Enviar fila)';
@@ -210,14 +219,14 @@ export function setupAccount(navigate) {
     }catch{if(attempt===generation)result.textContent='Não foi possível ler os dados locais.';}
     finally{db?.close();cat?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
   };
-  const send=document.createElement('button');send.type='button';send.textContent='Enviar fila da minha conta';buttons.push(send);cloud.append(send);
+  const send=document.createElement('button');send.type='button';send.textContent='Enviar fila deste espaço';buttons.push(send);cloud.append(send);
   send.onclick=async()=>{
     const attempt=generation;let db,transport,executor;
     buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fila…';
     try{
-      const space=await auth.personalSpace();transport=await auth.syncTransport();db=await openSyncQueue();
+      const space=await auth.activeSpace();transport=await auth.syncTransport();db=await openSyncQueue();
       if(attempt!==generation)return;
-      executor=createSyncExecutor(scopedQueue(db,space.owner_id,space.id),transport);
+      executor=createSyncExecutor(scopedQueue(db,space.userId,space.id),transport);
       const outcomes=await executor.run();
       if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' confirmados; '+outcomes.filter(x=>x.status!=='confirmed').length+' pendentes.';
     }catch{if(attempt===generation)result.textContent='Envio interrompido. Confira a fila novamente.';}
@@ -234,10 +243,10 @@ export function setupAccount(navigate) {
     buttons.forEach(button => button.disabled = true);
     result.textContent = 'Consultando versões…';
     try {
-      const space = await auth.personalSpace();
+      const space = await auth.activeSpace();
       transport = await auth.syncTransport();
       db = await openSyncQueue();
-      const jobs = await scopedQueue(db, space.owner_id, space.id).list();
+      const jobs = await scopedQueue(db, space.userId, space.id).list();
       if (attempt !== generation) return;
       result.replaceChildren();
       let conflicts = 0;
@@ -270,10 +279,10 @@ export function setupAccount(navigate) {
             panel.inert = true;
             let resolutionDb, resolutionTransport;
             try {
-              const current = await auth.personalSpace();
-              if (attempt !== generation || current.id !== space.id || current.owner_id !== space.owner_id) return;
+              const current = await auth.activeSpace();
+              if (attempt !== generation || current.id !== space.id || current.userId !== space.userId) return;
               resolutionDb = await openSyncQueue();
-              const queue = scopedQueue(resolutionDb, space.owner_id, space.id);
+              const queue = scopedQueue(resolutionDb, space.userId, space.id);
               if (!(await queue.list()).some(entry => entry.id === job.id)) {
                 panel.remove();
                 return;
@@ -308,13 +317,13 @@ export function setupAccount(navigate) {
       if (attempt === generation) buttons.forEach(button => button.disabled = false);
     }
   };
-  const saved=document.createElement('button');saved.type='button';saved.textContent='Ver registros baixados da minha conta';buttons.push(saved);cloud.append(saved);
+  const saved=document.createElement('button');saved.type='button';saved.textContent='Ver registros baixados neste espaço';buttons.push(saved);cloud.append(saved);
   saved.onclick=async()=>{
     const attempt=generation;let db,records;
     try{
-      const space=await auth.personalSpace();db=await openSyncQueue();
+      const space=await auth.activeSpace();db=await openSyncQueue();
       if(attempt!==generation)return;
-      records=scopedRecords(db,space.owner_id,space.id);
+      records=scopedRecords(db,space.userId,space.id);
       const rows=await records.list();
       if(attempt!==generation)return;
       result.replaceChildren();
@@ -325,7 +334,7 @@ export function setupAccount(navigate) {
           if(attempt!==generation||!confirm('Criar uma cópia no editor local? Ela ficará acessível a qualquer pessoa que use este perfil do navegador.'))return;
           copy.disabled=true;let localDb;
           try{
-            await auth.personalSpace();
+            await auth.activeSpace();
             if(attempt!==generation)return;
             if(row.entity==='projects'){
               localDb=await openEditorDb();
@@ -347,9 +356,41 @@ export function setupAccount(navigate) {
     }catch{if(attempt===generation)result.textContent='Não foi possível consultar os registros baixados.';}
     finally{records?.close();db?.close();}
   };
-  cloud.prepend(heading);cloud.append(result);status.after(cloud);
+  let selectedScope = '';
+  scopeSelect.onchange = async () => {
+    const attempt = ++generation;
+    const selected = scopeSelect.value;
+    scopeSelect.disabled = true;
+    buttons.forEach(button => button.disabled = true);
+    result.replaceChildren();
+    scopeStatus.textContent = 'Abrindo espaço…';
+    try {
+      const team = await auth.selectTeam(selected || null);
+      if (attempt !== generation) return;
+      selectedScope = selected;
+      offsets.projects = offsets.products = 0;
+      scopeStatus.textContent = team ? 'Espaço ativo: ' + team.name : 'Espaço ativo: Pessoal';
+    } catch {
+      if (attempt !== generation) return;
+      scopeSelect.value = selectedScope;
+      scopeStatus.textContent = 'Não foi possível abrir o espaço.';
+    } finally {
+      if (attempt === generation) {
+        scopeSelect.disabled = false;
+        buttons.forEach(button => button.disabled = false);
+      }
+    }
+  };
+  cloud.prepend(heading, scopeLabel, scopeStatus);
+  cloud.append(result);
+  status.after(cloud);
   function reset(text) {
     generation++;cloud.classList.add('hidden');result.replaceChildren();buttons.forEach(b=>b.disabled=false);
+    scopeSelect.replaceChildren(personalOption);
+    scopeSelect.disabled = false;
+    selectedScope = '';
+    offsets.projects = offsets.products = 0;
+    scopeStatus.textContent = '';
     clearTimeout(timer);
     auth.expire();
     label.textContent = 'Conta e equipe';
@@ -380,8 +421,17 @@ export function setupAccount(navigate) {
       leave.classList.remove('hidden');
       leave.disabled = true;
       try {
-        const space = await auth.personalSpace();
+        const space = await auth.activeSpace();
+        const attempt = generation;
         cloud.classList.remove('hidden');
+        scopeStatus.textContent = 'Espaço ativo: Pessoal';
+        try {
+          const teams = await auth.listTeams();
+          if (attempt !== generation) return;
+          for (const team of teams) scopeSelect.add(new Option(team.name, team.id));
+        } catch {
+          if (attempt === generation) scopeStatus.textContent = 'Espaço ativo: Pessoal. Equipes indisponíveis.';
+        }
         status.textContent = user.email + ' · Espaço ' + space.name + ' · Dados do editor apenas locais.';
       } catch {
         status.textContent = 'Login realizado. Espaço pessoal indisponível. Confira as migrações.';

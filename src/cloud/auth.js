@@ -16,12 +16,19 @@ export function publicConfig(url, key) {
 export function createAuth(config, request = fetch) {
   let session = null;
   let generation = 0;
+  let selectedTeam = null;
+  let scopeGeneration = 0;
   const transports = new Set();
+  function closeTransports() {
+    scopeGeneration++;
+    for (const transport of transports) transport.close();
+    transports.clear();
+  }
   function invalidate() {
     generation++;
     session = null;
-    for (const transport of transports) transport.close();
-    transports.clear();
+    selectedTeam = null;
+    closeTransports();
   }
 
   async function send(path, body, token) {
@@ -63,20 +70,60 @@ export function createAuth(config, request = fetch) {
       if (session !== current || spaces.length !== 1 || spaces[0].owner_id !== current.user.id) throw Error('Espaço pessoal indisponível.');
       return spaces[0];
     },
+    async listTeams() {
+      const current = session;
+      if (!current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
+      const rows = await send('/rest/v1/workspaces?select=id,name,owner_id&kind=eq.team&order=name.asc,id.asc', null, current.access_token);
+      if (session !== current || !Array.isArray(rows)) throw Error('Sessão encerrada.');
+      return rows;
+    },
+    async selectTeam(id) {
+      const current = session;
+      closeTransports();
+      const attempt = scopeGeneration;
+      const team = id === null ? null : (await this.listTeams()).find(row => row.id === id);
+      if (session !== current || !current || attempt !== scopeGeneration || (id !== null && !team)) {
+        throw Error('Equipe indisponível.');
+      }
+      closeTransports();
+      selectedTeam = team?.id ?? null;
+      return team;
+    },
+    async activeSpace() {
+      const current = session;
+      const attempt = scopeGeneration;
+      const id = selectedTeam;
+      const space = id === null ? await this.personalSpace() :
+        (await this.listTeams()).find(row => row.id === id);
+      if (!space || session !== current || attempt !== scopeGeneration || Date.now() >= current.expiresAt) {
+        throw Error('Espaço indisponível.');
+      }
+      return {...space,userId:current.user.id};
+    },
     async syncTransport() {
       const current = session;
-      const space = await this.personalSpace();
+      const space = await this.activeSpace();
       if (!current || session !== current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
       const transport = createSyncTransport(config, {userId:current.user.id, workspaceId:space.id},
         () => session === current && Date.now() < current.expiresAt ? current.access_token : null, request);
+      const close = transport.close;
+      transport.close = () => {
+        transports.delete(transport);
+        close();
+      };
       transports.add(transport);
       return transport;
     },
     async mediaTransport() {
       const current=session;
-      const space=await this.personalSpace();
+      const space=await this.activeSpace();
       if(!current||session!==current||Date.now()>=current.expiresAt)throw Error('Entre novamente.');
       const transport=createMediaTransport(config,{userId:current.user.id,workspaceId:space.id},()=>session===current&&Date.now()<current.expiresAt?current.access_token:null,request);
+      const close = transport.close;
+      transport.close = () => {
+        transports.delete(transport);
+        close();
+      };
       transports.add(transport);
       return transport;
     },

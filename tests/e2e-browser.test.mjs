@@ -1076,7 +1076,8 @@ function editorSuite(offline) {
         owner_id:'00000000-0000-4000-8000-000000000012', name:'Teste'};
       const row = {id:'00000000-0000-4000-8000-000000000013', workspace_id:space.id,
         name:'Versão remota', version:2, deleted_at:null};
-      window.cloudFixture = {space,row};
+      const team = {...space,id:'00000000-0000-4000-8000-000000000014',name:'Equipe de teste'};
+      window.cloudFixture = {space,row,team};
       window.confirm = () => true;
       window.fetch = (input, options) => {
         const url = new URL(input, location.href);
@@ -1084,7 +1085,8 @@ function editorSuite(offline) {
         if (url.pathname.endsWith('/token')) return Promise.resolve(Response.json({
           access_token:'fixture', expires_in:3600, user:{id:space.owner_id,email:'fixture@example.test'}
         }));
-        if (url.pathname.endsWith('/workspaces')) return Promise.resolve(Response.json([space]));
+        if (url.pathname.endsWith('/workspaces')) return Promise.resolve(Response.json(
+          url.searchParams.get('kind') === 'eq.team' ? [team] : [space]));
         if (url.pathname.endsWith('/products')) {
           if (options.method === 'PATCH') {
             window.cloudFixture.condition = url.searchParams.get('version');
@@ -1119,6 +1121,13 @@ function editorSuite(offline) {
         b.textContent === 'Aplicar meus dados à versão exibida').click()`);
       await until("viewAccount.textContent.includes('Alterações aplicadas na nuvem.')");
       assert.deepEqual(await evaluate('[cloudFixture.condition, cloudFixture.row.name]'), ['eq.2','Minha versão']);
+      await evaluate(`(() => {
+        const select = viewAccount.querySelector('select');
+        select.value = cloudFixture.team.id;
+        select.dispatchEvent(new Event('change'));
+      })()`);
+      await until("viewAccount.textContent.includes('Espaço ativo: Equipe de teste')");
+      assert.equal(await evaluate("viewAccount.textContent.includes('Minha versão')"), false);
     } finally {
       await cdp.send('Page.removeScriptToEvaluateOnNewDocument', {identifier:setup.identifier}, sessionId);
     }
