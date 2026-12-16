@@ -56,6 +56,20 @@ const state = {
 };
 
 let nextId = 1;
+let zipRunning = false;
+let zipFailures = new Map();
+const importIssues = document.getElementById('importIssues');
+const zipIssues = document.getElementById('zipIssues');
+const retryZip = document.getElementById('btnRetryZip');
+
+function displayIssues(panel, issues) {
+  panel.hidden = issues.length === 0;
+  panel.querySelector('ul').replaceChildren(...issues.map(message => {
+    const item = document.createElement('li');
+    item.textContent = message;
+    return item;
+  }));
+}
 let isHydratingProject = false;
 let draftSaveTimer = null;
 
@@ -848,12 +862,16 @@ el.btnLoadSample.addEventListener('click', () => {
 // FILE UPLOAD HANDLING (SESSION-ONLY — NEVER AUTO-PERSISTED)
 // ============================================================
 async function addFiles(fileList, linkedProductId = null) {
+  const ignored = [];
   const files = Array.from(fileList).filter((f) => {
     if (f.type && f.type.startsWith('image/')) return true;
-    return /\.(jpe?g|png|webp|gif|bmp|avif|ico)$/i.test(f.name);
+    if (/\.(jpe?g|png|webp|gif|bmp|avif|ico)$/i.test(f.name)) return true;
+    ignored.push(f.name + ' — formato incompatível');
+    return false;
   });
 
   if (files.length === 0) {
+    displayIssues(importIssues, ignored);
     showToast('Nenhum arquivo de imagem válido encontrado.', 'warning');
     return;
   }
@@ -877,8 +895,10 @@ async function addFiles(fileList, linkedProductId = null) {
       added++;
     } catch {
       URL.revokeObjectURL(url);
+      ignored.push(file.name + ' — não foi possível abrir a imagem');
     }
   }
+  displayIssues(importIssues, ignored);
 
   if (added > 0) {
     showToast(`${added} ${added === 1 ? 'imagem adicionada' : 'imagens adicionadas'}!`, 'success');
@@ -1086,7 +1106,13 @@ function renderImages() {
   el.cntMatched.textContent = matchedCount;
   el.cntUnmatched.textContent = unmatchedCount;
   el.btnClearImages.classList.toggle('hidden', state.images.length === 0);
-  el.btnDownloadZip.disabled = exportableCount === 0;
+  el.btnDownloadZip.disabled = zipRunning || exportableCount === 0;
+  const loadedIds = new Set(state.images.map(img => img.id));
+  for (const id of zipFailures.keys()) {
+    if (!loadedIds.has(id)) zipFailures.delete(id);
+  }
+  displayIssues(zipIssues, [...zipFailures.values()]);
+  retryZip.disabled = zipRunning || !enriched.some(({img, skipped}) => !skipped && zipFailures.has(img.id));
   el.btnExportCsv.disabled = exportableCount === 0;
   updateHeaderSummary();
 
@@ -1123,6 +1149,9 @@ function renderImages() {
 
   const blocked = enriched.filter(item => item.match.blocked).length;
   if (blocked) el.exportSummary.append(' • ' + blocked + ' bloqueada(s) fora do ZIP e CSV.');
+  const noMatch = enriched.filter(({match}) => !match.blocked && !match.matched).length;
+  if (noMatch) el.exportSummary.append(' • ' + noMatch + ' sem correspondência' +
+    (onlyMatched ? ' fora do ZIP e CSV.' : ' incluída(s) com o nome original ou manual.'));
   const filtered = enriched.filter(({ img, match }) => {
     if (state.filter === 'matched' && !match.matched) return false;
     if (state.filter === 'unmatched' && match.matched) return false;
@@ -1319,19 +1348,23 @@ async function downloadSingleImage(img) {
   }
 }
 
-el.btnDownloadZip.addEventListener('click', async () => {
+async function exportZip(retryOnly = false) {
+  if (zipRunning) return;
   const cfg = getResizeConfig();
   const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   const queue = state.images
     .map((img) => ({ img, match: computeMatch(img) }))
-    .filter((item) => !item.match.blocked && (!onlyMatched || item.match.matched));
+    .filter((item) => !item.match.blocked && (!onlyMatched || item.match.matched) &&
+      (!retryOnly || zipFailures.has(item.img.id)));
 
   if (queue.length === 0) {
     showToast('Nenhuma imagem para exportar.', 'warning');
     return;
   }
 
+  zipRunning = true;
+  retryZip.disabled = true;
   el.btnDownloadZip.disabled = true;
   el.progressWrap.classList.add('visible');
   el.progressFill.style.width = '0%';
@@ -1344,9 +1377,14 @@ el.btnDownloadZip.addEventListener('click', async () => {
     for (let i = 0; i < queue.length; i++) {
       const { img, match } = queue[i];
       el.progressLabel.textContent = `Processando (${i + 1}/${queue.length}): ${match.outputName}`;
-      const bytes = await processImageToBytes(img, cfg);
-      const finalName = deduplicateName(match.outputName, usedNames);
-      entries.push({ name: finalName, data: bytes });
+      try {
+        const bytes = await processImageToBytes(img, cfg);
+        const finalName = deduplicateName(match.outputName, usedNames);
+        entries.push({ name: finalName, data: bytes });
+        zipFailures.delete(img.id);
+      } catch {
+        zipFailures.set(img.id, img.name);
+      }
 
       const pct = Math.round(((i + 1) / queue.length) * 100);
       el.progressFill.style.width = `${pct}%`;
@@ -1355,19 +1393,29 @@ el.btnDownloadZip.addEventListener('click', async () => {
       await new Promise((r) => setTimeout(r, 0));
     }
 
+    if (!entries.length) {
+      showToast('Nenhuma imagem foi processada. Confira as falhas abaixo.', 'warning');
+      return;
+    }
     el.progressLabel.textContent = 'Montando arquivo ZIP...';
     const zipBlob = buildZipBlob(entries);
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
     triggerBlobDownload(zipBlob, `imagens-processadas-${stamp}.zip`);
-    showToast(`ZIP gerado com ${entries.length} ${entries.length === 1 ? 'imagem' : 'imagens'}!`, 'success');
+    const failed = queue.length - entries.length;
+    showToast(failed
+      ? `ZIP com ${entries.length} imagem(ns). ${failed} falha(s) listada(s) abaixo.`
+      : `ZIP gerado com ${entries.length} imagem(ns)!`, failed ? 'warning' : 'success');
   } catch (err) {
     console.error(err);
     showToast('Ocorreu um erro ao gerar o ZIP.', 'warning');
   } finally {
-    el.btnDownloadZip.disabled = false;
-    setTimeout(() => el.progressWrap.classList.remove('visible'), 1800);
+    zipRunning = false;
+    el.progressWrap.classList.remove('visible');
+    renderImages();
   }
-});
+}
+el.btnDownloadZip.addEventListener('click', () => exportZip());
+retryZip.addEventListener('click', () => exportZip(true));
 
 el.btnExportCsv.addEventListener('click', () => {
   const cfg = getResizeConfig();

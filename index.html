@@ -176,6 +176,15 @@
                 Adicione imagens para habilitar o download.
               </div>
 
+              <details id="importIssues" hidden>
+                <summary>Arquivos ignorados na última importação</summary>
+                <ul></ul>
+              </details>
+              <details id="zipIssues" hidden open>
+                <summary>Imagens com falha na exportação</summary>
+                <ul></ul>
+                <button type="button" class="btn btn-secondary" id="btnRetryZip">Exportar apenas as falhas</button>
+              </details>
               <div class="export-actions">
                 <button type="button" class="btn btn-secondary" id="btnExportCsv" disabled title="Baixar planilha com De -> Para das imagens">
                   Relatório CSV
