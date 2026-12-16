@@ -1,19 +1,19 @@
 :root {
-  --bg: #f1f5f9;
+  --bg: #edf3f1;
   --surface: #ffffff;
   --surface-2: #f8fafc;
-  --sidebar-bg: #0f172a;
-  --sidebar-surface: #1e293b;
-  --sidebar-text: #e2e8f0;
-  --sidebar-muted: #94a3b8;
-  --sidebar-border: #1e293b;
+  --sidebar-bg: #ffffff;
+  --sidebar-surface: #e7f3ef;
+  --sidebar-text: #25433d;
+  --sidebar-muted: #526c65;
+  --sidebar-border: #d7e3df;
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
   --text: #0f172a;
   --text-muted: #64748b;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;
+  --primary: #087567;
+  --primary-hover: #075b51;
+  --primary-soft: #e6f5ef;
   --success: #059669;
   --success-soft: #ecfdf5;
   --warning: #d97706;
@@ -93,7 +93,7 @@ body {
 
 .sidebar-brand-text strong {
   font-size: 0.95rem;
-  color: #fff;
+  color: var(--text);
   letter-spacing: -0.01em;
 }
 
@@ -1481,3 +1481,54 @@ input[type="color"] {
   .editor-layout .export-actions { width: 100%; }
   .editor-layout .export-actions .btn { flex: 1 1 auto; }
 }
+
+.import-banner { margin-bottom: 22px; }
+.import-banner .dropzone {
+  min-height: 146px;
+  padding: clamp(18px, 3vw, 34px);
+  gap: 18px;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #103e37, #175a4f);
+  color: #fff;
+}
+.import-banner .dropzone:is(:hover, .dragover) {
+  background: linear-gradient(115deg, #164e44, #206f60);
+  border-color: #67c6ad;
+}
+.import-banner .dropzone-icon {
+  width: 48px;
+  height: 48px;
+  color: #fff;
+  background: #ffffff1a;
+  border-color: #ffffff50;
+}
+.import-banner h1 {
+  font-size: clamp(1.45rem, 2.5vw, 2.3rem);
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+.import-banner p { margin-top: 8px; color: #d1e9e2; font-size: 0.9rem; }
+.import-banner .btn-primary,
+.import-banner .btn-primary:hover { background: #def8ed; color: #143f36; }
+.import-banner .btn-secondary,
+.import-banner .btn-secondary:hover { background: transparent; color: #fff; border-color: #ffffff70; }
+.import-banner button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.editor-layout .workspace-panel { border-radius: 14px; }
+.workspace-panel > .card-header .card-title { font-size: 1.15rem; }
+.workspace-panel .export-footer { background: var(--primary-soft); }
+.editor-layout .tools-panel { gap: 12px; }
+.tools-heading { font-size: 1rem; padding: 0 4px; color: #25433d; }
+@media (max-width: 640px) {
+  .import-banner .dropzone-copy { min-width: min(180px, 100%); }
+  .import-banner .dropzone-actions { width: 100%; }
+  .import-banner .dropzone-actions button { flex: 1 1 auto; }
+}
+
+.nav-count {
+  background: var(--sidebar-surface);
+  color: var(--sidebar-text);
+}
+.recent-item.active { background: var(--primary-soft); border-color: var(--border); }
+.recent-item-name,
+.sidebar .btn-ghost:hover { color: var(--sidebar-text); }
