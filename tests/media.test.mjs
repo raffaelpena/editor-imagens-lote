@@ -17,3 +17,17 @@ test('upload never upserts and download checks hash',async()=>{
  const asset=await t.uploadObject(productId,'original',blob);
  await assert.rejects(t.download(asset),/Integridade/);
 });
+
+test('metadata retry confirms existing matching asset without overwrite',async()=>{
+ const blob=new Blob(['abc'],{type:'image/png'});
+ let body;
+ const t=createMediaTransport({origin:'https://example.test',key:'public'},{userId,workspaceId},()=> 'token',async(url,opts)=>{
+ if(url.includes('/storage/'))return {ok:true};
+ if(opts.method==='POST'){body=JSON.parse(opts.body);return {ok:false,status:409};}
+ return {ok:true,json:async()=>[{...body,id:productId}]};
+ });
+ const asset=await t.uploadObject(productId,'original',blob);
+ const row=await t.registerAsset(asset,{fileName:'foto.png'});
+ assert.equal(row.storage_path,asset.storage_path);assert.equal(row.version_number,1);
+ await assert.rejects(t.registerAsset(asset,{fileName:'../foto.png'}));
+});

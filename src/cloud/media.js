@@ -34,6 +34,28 @@ export function createMediaTransport(config,identity,getToken,request=fetch){
   }
   return {
     download,
+    async listAssets(productId,offset=0){
+      if(!uuid.test(productId)||!Number.isSafeInteger(offset)||offset<0)throw Error('Consulta inválida');
+      const response=await send('/rest/v1/product_assets?workspace_id=eq.'+workspaceId+'&product_id=eq.'+productId+'&deleted_at=is.null&order=id.asc&limit=50&offset='+offset);
+      return response.json();
+    },
+    async registerAsset(asset,{fileName,version=1,parentId=null}={}){
+      const path=pathFor(asset);
+      if(typeof fileName!=='string'||!fileName.trim()||fileName.length>255||/[\\/\x00-\x1f]/.test(fileName)||!Number.isSafeInteger(version)||version<1||(parentId!==null&&!uuid.test(parentId)))throw Error('Metadados inválidos');
+      const body={workspace_id:workspaceId,product_id:asset.product_id,asset_role:asset.asset_role,sha256_hash:asset.sha256_hash,mime_type:asset.mime_type,size_bytes:asset.size_bytes,storage_path:path,file_name:fileName,version_number:version,parent_asset_id:parentId};
+      try{
+        const response=await send('/rest/v1/product_assets','POST',JSON.stringify(body),{'Content-Type':'application/json',Prefer:'return=representation'});
+        const rows=await response.json();
+        if(!Array.isArray(rows)||rows.length!==1)throw Error('Registro não confirmado');
+        return rows[0];
+      }catch(error){
+        const response=await send('/rest/v1/product_assets?workspace_id=eq.'+workspaceId+'&storage_path=eq.'+encodeURIComponent(path)+'&deleted_at=is.null');
+        const rows=await response.json();
+        const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+        if(!row||!Object.keys(body).every(k=>row[k]===body[k]))throw error;
+        return row;
+      }
+    },
     async uploadObject(productId,role,blob){
       if(!(blob instanceof Blob)||blob.size<1||blob.size>10*1024*1024)throw Error('Foto deve ter até 10 MiB');
       const hash=await photoHash(blob);

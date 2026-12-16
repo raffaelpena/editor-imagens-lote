@@ -34,3 +34,6 @@ Paginação de 50 registros e download explícito para armazenamento por conta, 
 
 ## Transporte de mídia inicial
 Bucket privado, caminho por workspace/produto/papel/hash, upload sem upsert, limite cliente 10 MiB, download autenticado com verificação de tamanho e SHA-256. Sessão revoga transporte. Ainda sem registro de metadados, versões, validação de assinatura binária, interface ou testes reais; não habilitar upload ao usuário antes de tratar objetos órfãos.
+
+## Metadados de mídia
+Registro explícito em product_assets, consulta paginada, versão e parent_asset_id informados pelo chamador. Repetição após falha confirma metadados idênticos por storage_path, sem sobrescrever. Upload e registro não são transação única: ainda é necessário journal persistente e reconciliação de órfãos. Não habilitado na interface.
