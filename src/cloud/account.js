@@ -25,17 +25,37 @@ export function setupAccount(navigate) {
   const buttons=[];
   for(const [entity,label] of [['projects','Consultar projetos'],['products','Consultar produtos']]){
     const button=document.createElement('button');button.type='button';button.textContent=label;buttons.push(button);cloud.append(button);
+    let offset=0;
     button.onclick=async()=>{
       const attempt=generation;let transport;
       buttons.forEach(b=>b.disabled=true);result.textContent='Consultando…';
       try{
         transport=await auth.syncTransport();
-        const rows=await transport.list(entity);
+        const rows=await transport.list(entity,offset);
         if(attempt!==generation)return;
         if(!Array.isArray(rows))throw Error('Resposta inválida');
         result.replaceChildren();
-        const info=document.createElement('p');info.textContent=rows.length+' registros (primeiros 50). Consulta somente leitura.';result.append(info);
-        for(const row of rows){const line=document.createElement('p');line.textContent=String(row.name??'Sem nome');result.append(line);}
+        const info=document.createElement('p');info.textContent=rows.length+' registros · página '+(offset/50+1)+'. Importação isolada por conta.';result.append(info);
+        for(const row of rows){
+          const line=document.createElement('p');line.textContent=String(row.name??'Sem nome')+' ';
+          const save=document.createElement('button');save.type='button';save.textContent='Baixar para minha conta';line.append(save);result.append(line);
+          save.onclick=async()=>{
+            if(attempt!==generation)return;
+            save.disabled=true;let db,records;
+            try{
+              const space=await auth.personalSpace();db=await openSyncQueue();
+              if(attempt!==generation)return;
+              records=scopedRecords(db,space.owner_id,space.id);
+              await records.importRemote(entity,row);
+              if(attempt===generation)save.textContent='Baixado';
+            }catch{if(attempt===generation){save.textContent='Já existe ou falha ao baixar';save.disabled=false;}}
+            finally{records?.close();db?.close();}
+          };
+        }
+        for(const [label,delta,enabled] of [['Anterior',-50,offset>0],['Próxima',50,rows.length===50]]){
+          const page=document.createElement('button');page.type='button';page.textContent=label;page.disabled=!enabled;
+          page.onclick=()=>{if(attempt===generation){offset+=delta;button.click();}};result.append(page);
+        }
       }catch{if(attempt===generation)result.textContent='Não foi possível consultar a nuvem.';}
       finally{transport?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
     };
@@ -87,6 +107,23 @@ export function setupAccount(navigate) {
       if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' confirmados; '+outcomes.filter(x=>x.status!=='confirmed').length+' pendentes.';
     }catch{if(attempt===generation)result.textContent='Envio interrompido. Confira a fila novamente.';}
     finally{executor?.close();transport?.close();db?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+  };
+  const saved=document.createElement('button');saved.type='button';saved.textContent='Ver registros baixados da minha conta';buttons.push(saved);cloud.append(saved);
+  saved.onclick=async()=>{
+    const attempt=generation;let db,records;
+    try{
+      const space=await auth.personalSpace();db=await openSyncQueue();
+      if(attempt!==generation)return;
+      records=scopedRecords(db,space.owner_id,space.id);
+      const rows=await records.list();
+      if(attempt!==generation)return;
+      result.replaceChildren();
+      for(const row of rows.filter(r=>r.source==='remote')){
+        const line=document.createElement('p');line.textContent=row.entity+' · '+row.payload.name;result.append(line);
+      }
+      if(!result.childNodes.length)result.textContent='Nenhum registro baixado.';
+    }catch{if(attempt===generation)result.textContent='Não foi possível consultar os registros baixados.';}
+    finally{records?.close();db?.close();}
   };
   cloud.prepend(heading);cloud.append(result);status.after(cloud);
   function reset(text) {

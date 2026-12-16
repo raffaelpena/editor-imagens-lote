@@ -28,3 +28,6 @@ Conta autenticada pode consultar os primeiros 50 projetos ou produtos pessoais. 
 
 ## Envio manual inicial
 Interface permite preparar cópia de projeto salvo ou produto (somente códigos principais), com confirmação individual, e executar fila explicitamente. Criação somente, sem atualização automática de registros existentes. Fotos, aliases, importação e testes reais da interface pendentes. Dados locais continuam intactos.
+
+## Download isolado
+Paginação de 50 registros e download explícito para armazenamento por conta, com validação de workspace e versão e add sem sobrescrita. Visualização de registros baixados na conta; ainda não disponíveis no editor legado compartilhado pelo perfil do navegador. Fotos e testes reais pendentes.

@@ -43,6 +43,14 @@ export function scopedRecords(db,userId,workspaceId){
         t.objectStore('jobs').add({scope,id:jobId,entity,recordId:id,expectedVersion,payload,createdAt:Date.now()});
       });
     },
+    importRemote(entity,row){
+      if(row.workspace_id!==workspaceId||row.deleted_at||!Number.isInteger(row.version)||row.version<1) throw Error('Registro remoto inválido');
+      const payload=normalizeSyncRecord(entity,row.id,row);
+      // Never overwrite a staged or previously imported record.
+      return tx(['records'],'readwrite',t=>{
+        t.objectStore('records').add({scope,entity,id:row.id,payload,expectedVersion:row.version,source:'remote'});
+      });
+    },
     get(entity,id){return tx(['records'],'readonly',(t,done)=>{
       const req=t.objectStore('records').get([scope,entity,id]);req.onsuccess=()=>done(req.result??null);
     });},
