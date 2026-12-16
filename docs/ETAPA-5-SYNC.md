@@ -22,3 +22,6 @@ Novos jobs incluem snapshot imutável. Executor manual de atualizações condici
 
 ## Criação e recuperação
 Criação por UUID estável sem upsert. Após falha, leitura confirma somente estado desejado com versão esperada e registro não excluído; não comprova autoria da operação. Divergências ficam pendentes. Testes simulados; integração de interface e validação real ainda pendentes.
+
+## Consulta na interface
+Conta autenticada pode consultar os primeiros 50 projetos ou produtos pessoais. Somente leitura, sem importação automática; resultados limpos no logout. Paginação adicional, envio pela interface, mídia e validação real pendentes.

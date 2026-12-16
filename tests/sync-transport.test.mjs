@@ -19,3 +19,9 @@ test('conflict and logout fail closed',async()=>{
  t.close();
  await assert.rejects(t.read('products',userId),/Sessão/);
 });
+
+test('list is scoped and bounded',async()=>{
+ const t=createSyncTransport(config,{userId,workspaceId},()=> 'token',async(url,opts)=>{
+ assert.ok(url.includes('workspace_id=eq.'+workspaceId));assert.ok(url.includes('deleted_at=is.null'));assert.ok(url.includes('limit=50&offset=50'));assert.equal(opts.method,'GET');return {ok:true,json:async()=>[]};});
+ await t.list('projects',50);assert.throws(()=>t.list('projects',-1));
+});

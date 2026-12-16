@@ -12,8 +12,32 @@ export function setupAccount(navigate) {
   if (!config) return;
 
   const auth = createAuth(config);
-  let timer;
+  let timer, generation=0;
+  const cloud=document.createElement('section');
+  cloud.className='hidden';
+  const heading=document.createElement('h3'); heading.textContent='Registros na nuvem';
+  const result=document.createElement('div');
+  const buttons=[];
+  for(const [entity,label] of [['projects','Consultar projetos'],['products','Consultar produtos']]){
+    const button=document.createElement('button');button.type='button';button.textContent=label;buttons.push(button);cloud.append(button);
+    button.onclick=async()=>{
+      const attempt=generation;let transport;
+      buttons.forEach(b=>b.disabled=true);result.textContent='Consultando…';
+      try{
+        transport=await auth.syncTransport();
+        const rows=await transport.list(entity);
+        if(attempt!==generation)return;
+        if(!Array.isArray(rows))throw Error('Resposta inválida');
+        result.replaceChildren();
+        const info=document.createElement('p');info.textContent=rows.length+' registros (primeiros 50). Consulta somente leitura.';result.append(info);
+        for(const row of rows){const line=document.createElement('p');line.textContent=String(row.name??'Sem nome');result.append(line);}
+      }catch{if(attempt===generation)result.textContent='Não foi possível consultar a nuvem.';}
+      finally{transport?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+    };
+  }
+  cloud.prepend(heading);cloud.append(result);status.after(cloud);
   function reset(text) {
+    generation++;cloud.classList.add('hidden');result.replaceChildren();buttons.forEach(b=>b.disabled=false);
     clearTimeout(timer);
     auth.expire();
     label.textContent = 'Conta e equipe';
@@ -45,6 +69,7 @@ export function setupAccount(navigate) {
       leave.disabled = true;
       try {
         const space = await auth.personalSpace();
+        cloud.classList.remove('hidden');
         status.textContent = user.email + ' · Espaço ' + space.name + ' · Dados do editor apenas locais.';
       } catch {
         status.textContent = 'Login realizado. Espaço pessoal indisponível. Confira as migrações.';
@@ -59,6 +84,7 @@ export function setupAccount(navigate) {
     }
   };
   leave.onclick = async () => {
+    generation++;cloud.classList.add('hidden');result.replaceChildren();
     clearTimeout(timer);
     leave.disabled = true;
     try {

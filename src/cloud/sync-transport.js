@@ -24,6 +24,10 @@ export function createSyncTransport(config,identity,getToken,request=fetch) {
   }
   return {
     read:(entity,id)=>send(entity,filter(id)),
+    list(entity,offset=0){
+      if(!Number.isSafeInteger(offset)||offset<0) throw Error('Página inválida');
+      return send(entity,'workspace_id=eq.'+workspaceId+'&deleted_at=is.null&order=id.asc&limit=50&offset='+offset);
+    },
     async create(entity,id,patch) {
       filter(id);
       if(!Object.hasOwn(fields,entity)||!Object.keys(patch).length||Object.keys(patch).some(k=>!fields[entity].includes(k))) throw Error('Campos inválidos');
