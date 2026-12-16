@@ -16,3 +16,6 @@ Fila separada por identidade, transporte REST com atualização condicional por 
 
 ## Registros locais vinculados à conta
 Banco de sincronização v2 preserva a fila e adiciona registros por escopo. Preparação explícita grava registro e operação na mesma transação. Isolamento lógico, não criptografia. Ainda não há executor: múltiplas operações para um registro exigem coalescência ou snapshots imutáveis antes de envio. Testes de transações reais e integração com sessão/interface pendentes.
+
+## Executor inicial
+Novos jobs incluem snapshot imutável. Executor manual de atualizações condicionais mantém falhas e bloqueia operações dependentes. Jobs antigos sem snapshot e criações ficam pendentes. Resposta perdida após escrita pode exigir reconciliação manual; não há garantia de exactly-once. Ainda não ligado à interface ou sessão; exclusão, criação, leitura/importação e testes reais pendentes.

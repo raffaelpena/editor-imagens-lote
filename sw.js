@@ -1,12 +1,12 @@
 // Incrementar a versão sempre que um arquivo do editor mudar.
 const scope = self.registration.scope;
 const prefix = 'editor-imagens-lote:' + scope + ':';
-const cacheName = prefix + 'v6';
+const cacheName = prefix + 'v7';
 const shell = [
   'index.html', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png',
   'src/styles.css', 'src/app.js', 'src/storage/idb.js',
   'src/catalog/model.js', 'src/catalog/storage.js', 'src/catalog/ui.js',
-  'src/cloud/sync-model.js', 'src/cloud/sync-transport.js', 'src/cloud/sync-queue.js', 'src/cloud/sync-records.js',
+  'src/cloud/sync-model.js', 'src/cloud/sync-transport.js', 'src/cloud/sync-queue.js', 'src/cloud/sync-records.js', 'src/cloud/sync-executor.js',
   'src/cloud/config.js', 'src/cloud/auth.js', 'src/cloud/account.js',
   'src/core/rules.js', 'src/core/image-processor.js', 'src/core/projects.js',
   'src/core/zip-builder.js', 'src/core/csv-exporter.js',

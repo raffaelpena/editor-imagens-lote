@@ -40,7 +40,7 @@ export function scopedRecords(db,userId,workspaceId){
       const payload=normalizeSyncRecord(entity,id,data);
       return tx(['records','jobs'],'readwrite',t=>{
         t.objectStore('records').put({scope,entity,id,payload,expectedVersion});
-        t.objectStore('jobs').add({scope,id:jobId,entity,recordId:id,expectedVersion,createdAt:Date.now()});
+        t.objectStore('jobs').add({scope,id:jobId,entity,recordId:id,expectedVersion,payload,createdAt:Date.now()});
       });
     },
     get(entity,id){return tx(['records'],'readonly',(t,done)=>{
