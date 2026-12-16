@@ -41,7 +41,7 @@ export function createSyncTransport(config,identity,getToken,request=fetch) {
       if(!Number.isInteger(version)||version<1||!Object.hasOwn(fields,entity)) throw Error('Versão ou entidade inválida');
       const keys=Object.keys(patch);
       if(!keys.length||keys.some(k=>!fields[entity].includes(k))) throw Error('Campos inválidos');
-      const rows=await send(entity,filter(id)+'&version=eq.'+version,'PATCH',patch);
+      const rows=await send(entity,filter(id)+'&deleted_at=is.null&version=eq.'+version,'PATCH',patch);
       if(!Array.isArray(rows)||rows.length!==1) throw Error('Conflito ou registro indisponível');
       return rows[0];
     },

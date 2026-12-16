@@ -26,6 +26,7 @@ try {
     insert into auth.users values('${a}');
   `);
   await run(await readFile(new URL('../migrations/20261216150222_202612160001_editor.sql',import.meta.url),'utf8'));
+  await run(await readFile(new URL('../migrations/20261216171933_editor_media_recovery.sql',import.meta.url),'utf8'));
   await run(`insert into auth.users values('${b}')`);
   assert.deepEqual(await rows('select public from storage.buckets'),[{public:false}]);
   await login(a);
@@ -56,6 +57,23 @@ try {
   await login(a);
   assert.equal((await rows('select * from storage.objects')).length,1);
   assert.deepEqual(await rows("update storage.objects set name='changed' returning *"),[]);
+  const prefix = space.id + '/products/' + product.id + '/original/';
+  const paths = ['a','b','c'].map(char => prefix + char.repeat(64) + '.png');
+  const orphanQuery = `select * from editor_orphan_photos('${space.id}','${product.id}')`;
+  for (const path of paths) await run(`insert into storage.objects values ('product-media','${path}')`);
+  assert.deepEqual((await rows(orphanQuery)).map(row => row.storage_path), paths);
+  for (const [i,path] of paths.slice(0,2).entries()) {
+    const [asset] = await rows(`insert into product_assets(workspace_id,product_id,asset_role,
+      storage_path,file_name,mime_type,version_number)
+      values ('${space.id}','${product.id}','original','${path}','foto.png','image/png',99)
+      returning version_number`);
+    assert.equal(asset.version_number, i + 1);
+  }
+  assert.deepEqual(await rows(orphanQuery), [{storage_path:paths[2]}]);
+  await login(b);
+  assert.deepEqual(await rows(orphanQuery), []);
+  await login(a);
+  await assert.rejects(run('update product_assets set version_number=999'), /imutável/);
   await run('delete from storage.objects; delete from products');
   assert.deepEqual(await rows('select * from products'),[]);
   const team = '00000000-0000-4000-8000-000000000003';

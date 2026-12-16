@@ -1069,6 +1069,61 @@ function editorSuite(offline) {
     await until("catalogCount.textContent==='3 de 3'");
   });
 
+  if (!offline) test('Cloud conflict screen compares versions and submits a conditional update', async () => {
+    const setup = await cdp.send('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
+      const realFetch = window.fetch;
+      const space = {id:'00000000-0000-4000-8000-000000000011',
+        owner_id:'00000000-0000-4000-8000-000000000012', name:'Teste'};
+      const row = {id:'00000000-0000-4000-8000-000000000013', workspace_id:space.id,
+        name:'Versão remota', version:2, deleted_at:null};
+      window.cloudFixture = {space,row};
+      window.confirm = () => true;
+      window.fetch = (input, options) => {
+        const url = new URL(input, location.href);
+        if (!url.hostname.endsWith('.supabase.co')) return realFetch(input, options);
+        if (url.pathname.endsWith('/token')) return Promise.resolve(Response.json({
+          access_token:'fixture', expires_in:3600, user:{id:space.owner_id,email:'fixture@example.test'}
+        }));
+        if (url.pathname.endsWith('/workspaces')) return Promise.resolve(Response.json([space]));
+        if (url.pathname.endsWith('/products')) {
+          if (options.method === 'PATCH') {
+            window.cloudFixture.condition = url.searchParams.get('version');
+            Object.assign(row, JSON.parse(options.body), {version:3});
+          }
+          return Promise.resolve(Response.json([row]));
+        }
+        return Promise.resolve(Response.json({}));
+      };
+    })()`}, sessionId);
+    try {
+      await cdp.send('Page.reload', {}, sessionId);
+      await until('typeof cloudFixture !== "undefined" && typeof accountForm.onsubmit === "function"');
+      await evaluate(`(async () => {
+        const {openSyncQueue} = await import('./src/cloud/sync-queue.js');
+        const {scopedRecords} = await import('./src/cloud/sync-records.js');
+        const {space,row} = cloudFixture;
+        const db = await openSyncQueue();
+        await scopedRecords(db,space.owner_id,space.id).stage('products',row.id,
+          {name:'Minha versão'},1,crypto.randomUUID());
+        db.close();
+        navAccount.click();
+        accountForm.elements.email.value = 'fixture@example.test';
+        accountForm.elements.password.value = 'senha-de-teste';
+        accountForm.requestSubmit();
+      })()`);
+      await until("accountStatus.textContent.includes('fixture@example.test')");
+      await evaluate(`[...viewAccount.querySelectorAll('button')].find(b =>
+        b.textContent === 'Revisar conflitos de sincronização').click()`);
+      await until("viewAccount.textContent.includes('Versão remota') && viewAccount.textContent.includes('Minha versão')");
+      await evaluate(`[...viewAccount.querySelectorAll('button')].find(b =>
+        b.textContent === 'Aplicar meus dados à versão exibida').click()`);
+      await until("viewAccount.textContent.includes('Alterações aplicadas na nuvem.')");
+      assert.deepEqual(await evaluate('[cloudFixture.condition, cloudFixture.row.name]'), ['eq.2','Minha versão']);
+    } finally {
+      await cdp.send('Page.removeScriptToEvaluateOnNewDocument', {identifier:setup.identifier}, sessionId);
+    }
+  });
+
   test('10. Browser console had zero errors, zero uncaught exceptions and zero HTTP 4xx/5xx failures', () => {
     assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join('; ')}`);
     assert.deepEqual(pageExceptions, [], `Uncaught exceptions detected: ${pageExceptions.join('; ')}`);

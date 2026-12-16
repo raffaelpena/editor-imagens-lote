@@ -92,6 +92,56 @@ export function setupAccount(navigate) {
         }catch{if(attempt===generation)stage.textContent=count+' preparadas; restante não confirmado';}
         finally{db?.close();stage.disabled=false;}
       };
+      const inspect = document.createElement('button');
+      inspect.type = 'button';
+      inspect.textContent = 'Procurar uploads sem registro';
+      const orphanList = document.createElement('div');
+      result.append(inspect, orphanList);
+      async function showOrphans(afterPath = '') {
+        if (attempt !== generation) return;
+        let lookup;
+        inspect.disabled = true;
+        try {
+          lookup = await auth.mediaTransport();
+          const rows = await lookup.listOrphans(product.id, afterPath);
+          if (attempt !== generation || !orphanList.isConnected) return;
+          orphanList.textContent = rows.length ? '' : 'Nenhum upload sem registro nesta página.';
+          for (const {storage_path:path} of rows) {
+            const restore = document.createElement('button');
+            restore.type = 'button';
+            restore.textContent = 'Recuperar ' + path.split('/').at(-1);
+            orphanList.append(restore);
+            restore.onclick = async () => {
+              if (attempt !== generation) return;
+              let recovery;
+              restore.disabled = true;
+              try {
+                recovery = await auth.mediaTransport();
+                await recovery.recoverOrphan(product.id, path);
+                if (attempt === generation && orphanList.isConnected) await showPhotos(product, attempt);
+              } catch {
+                if (attempt === generation) {
+                  restore.textContent = 'Falha na recuperação. Tentar novamente';
+                  restore.disabled = false;
+                }
+              } finally { recovery?.close(); }
+            };
+          }
+          if (rows.length === 50) {
+            const next = document.createElement('button');
+            next.type = 'button';
+            next.textContent = 'Mais uploads sem registro';
+            next.onclick = () => showOrphans(rows.at(-1).storage_path);
+            orphanList.append(next);
+          }
+        } catch {
+          if (attempt === generation) orphanList.textContent = 'Não foi possível procurar uploads.';
+        } finally {
+          lookup?.close();
+          inspect.disabled = false;
+        }
+      }
+      inspect.onclick = () => showOrphans();
       for(const asset of assets){
         const line=document.createElement('p');line.textContent=asset.file_name+' · v'+asset.version_number+' ';
         const download=document.createElement('button');download.type='button';download.textContent='Baixar arquivo';line.append(download);result.append(line);
@@ -172,6 +222,91 @@ export function setupAccount(navigate) {
       if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' confirmados; '+outcomes.filter(x=>x.status!=='confirmed').length+' pendentes.';
     }catch{if(attempt===generation)result.textContent='Envio interrompido. Confira a fila novamente.';}
     finally{executor?.close();transport?.close();db?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+  };
+  const review = document.createElement('button');
+  review.type = 'button';
+  review.textContent = 'Revisar conflitos de sincronização';
+  buttons.push(review);
+  cloud.append(review);
+  review.onclick = async () => {
+    const attempt = generation;
+    let db, transport;
+    buttons.forEach(button => button.disabled = true);
+    result.textContent = 'Consultando versões…';
+    try {
+      const space = await auth.personalSpace();
+      transport = await auth.syncTransport();
+      db = await openSyncQueue();
+      const jobs = await scopedQueue(db, space.owner_id, space.id).list();
+      if (attempt !== generation) return;
+      result.replaceChildren();
+      let conflicts = 0;
+      for (const job of jobs) {
+        if (!job.payload || job.payload.id !== job.recordId) continue;
+        const [remote] = await transport.read(job.entity, job.recordId);
+        if (attempt !== generation || !result.isConnected) return;
+        if (!remote || (!remote.deleted_at && remote.version === job.expectedVersion)) continue;
+        conflicts++;
+        const panel = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = job.payload.name + ' · ' +
+          (remote.deleted_at ? 'excluído na nuvem' : 'versão ' + remote.version + ' na nuvem');
+        const comparison = document.createElement('pre');
+        const {id, ...localValues} = job.payload;
+        const remoteValues = Object.fromEntries(Object.keys(localValues).map(key => [key, remote[key]]));
+        comparison.textContent = 'Alterações pendentes\n' + JSON.stringify(localValues, null, 2) +
+          '\n\nDados na nuvem\n' + JSON.stringify(remoteValues, null, 2);
+        comparison.style.whiteSpace = 'pre-wrap';
+        comparison.style.overflowWrap = 'anywhere';
+        panel.append(summary, comparison);
+        result.append(panel);
+        for (const keepRemote of remote.deleted_at ? [true] : [true, false]) {
+          const choice = document.createElement('button');
+          choice.type = 'button';
+          choice.textContent = keepRemote ? 'Descartar envio pendente' : 'Aplicar meus dados à versão exibida';
+          panel.append(choice);
+          choice.onclick = async () => {
+            if (attempt !== generation || panel.inert || !confirm(choice.textContent + '?')) return;
+            panel.inert = true;
+            let resolutionDb, resolutionTransport;
+            try {
+              const current = await auth.personalSpace();
+              if (attempt !== generation || current.id !== space.id || current.owner_id !== space.owner_id) return;
+              resolutionDb = await openSyncQueue();
+              const queue = scopedQueue(resolutionDb, space.owner_id, space.id);
+              if (!(await queue.list()).some(entry => entry.id === job.id)) {
+                panel.remove();
+                return;
+              }
+              if (attempt !== generation) return;
+              if (!keepRemote) {
+                resolutionTransport = await auth.syncTransport();
+                if (attempt !== generation) return;
+                await resolutionTransport.update(job.entity, id, remote.version, localValues);
+              }
+              if (attempt !== generation) return;
+              await queue.remove(job.id);
+              panel.textContent = keepRemote ? 'Envio pendente descartado.' : 'Alterações aplicadas na nuvem.';
+            } catch {
+              if (attempt === generation) {
+                panel.inert = false;
+                choice.textContent = 'Falha ao resolver. Revise as versões novamente';
+              }
+            } finally {
+              resolutionTransport?.close();
+              resolutionDb?.close();
+            }
+          };
+        }
+      }
+      if (!conflicts) result.textContent = 'Nenhum conflito de versão identificado na fila.';
+    } catch {
+      if (attempt === generation) result.textContent = 'Não foi possível consultar os conflitos.';
+    } finally {
+      transport?.close();
+      db?.close();
+      if (attempt === generation) buttons.forEach(button => button.disabled = false);
+    }
   };
   const saved=document.createElement('button');saved.type='button';saved.textContent='Ver registros baixados da minha conta';buttons.push(saved);cloud.append(saved);
   saved.onclick=async()=>{

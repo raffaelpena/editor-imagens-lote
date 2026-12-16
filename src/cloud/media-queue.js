@@ -38,7 +38,7 @@ export function createMediaExecutor(queue,transport){
       const asset=await transport.uploadObject(job.productId,job.role,job.blob);
       if(closed)break;
       if(asset.storage_path!==job.id||asset.sha256_hash!==job.hash)throw Error('Objeto divergente');
-      await transport.registerAsset(asset,{fileName:job.fileName,version:job.version,parentId:job.parentId});
+      await transport.registerAsset(asset,{fileName:job.fileName,parentId:job.parentId});
       if(closed)break;
       await queue.remove(job.id);results.push({id:job.id,status:'confirmed'});
      }catch{results.push({id:job.id,status:'pending'});}

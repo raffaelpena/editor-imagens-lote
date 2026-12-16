@@ -26,7 +26,7 @@ test('metadata retry confirms existing matching asset without overwrite',async()
  const t=createMediaTransport({origin:'https://example.test',key:'public'},{userId,workspaceId},()=> 'token',async(url,opts)=>{
  if(url.includes('/storage/'))return {ok:true};
  if(opts.method==='POST'){body=JSON.parse(opts.body);return {ok:false,status:409};}
- return {ok:true,json:async()=>[{...body,id:productId,deleted_at:null}]};
+ return {ok:true,json:async()=>[{...body,id:productId,version_number:1,deleted_at:null}]};
  });
  const asset=await t.uploadObject(productId,'original',blob);
  const row=await t.registerAsset(asset,{fileName:'foto.png'});
@@ -63,7 +63,7 @@ test('a queued upload recovers its existing object and confirms metadata before 
        return {ok:true};
      }
      if (options.method === 'POST') {
-       const row = {...JSON.parse(options.body), id:productId, deleted_at:null, version_number:2};
+       const row = {...JSON.parse(options.body), id:productId, deleted_at:null, version_number:0};
        return {ok:true,json:async () => [row]};
      }
      const row = {
