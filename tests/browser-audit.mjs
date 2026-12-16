@@ -12,14 +12,16 @@ const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
 const prefix = '/editor-imagens-lote/';
 const types = {'.html':'text/html','.js':'text/javascript','.css':'text/css',
   '.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png'};
+let serverOffline = false;
 const server = createServer(async (req, res) => {
+  if (serverOffline) { res.writeHead(503).end(); return; }
   const pathname = new URL(req.url, 'http://localhost').pathname;
   const relative = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : null;
   const file = relative === null ? '' : resolve(root, relative || 'index.html');
   if (!file.startsWith(root + sep)) { res.writeHead(404).end(); return; }
   try {
     const content = await readFile(file);
-    res.writeHead(200, {'Content-Type':types[extname(file)] || 'application/octet-stream'}).end(content);
+    res.writeHead(200, {'Content-Type':types[extname(file)] || 'application/octet-stream', 'Cache-Control':'no-store'}).end(content);
   } catch { res.writeHead(404).end(); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -85,7 +87,10 @@ try {
       verifyZip(zip, files.length);
       await page.waitForFunction(() => document.getElementById('offlineStatus').textContent === 'Editor disponível offline');
       await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-      await context.setOffline(true);
+      // WebKit's network emulation can fail navigation before its service worker runs.
+      // Make the origin unavailable for every engine and additionally emulate offline where supported.
+      serverOffline = true;
+      if (name !== 'webkit') await context.setOffline(true);
       await page.reload({waitUntil:'domcontentloaded'});
       await page.locator('#fileInput').waitFor({state:'attached'});
       await page.locator('#fileInput').setInputFiles([files[0]]);
@@ -94,6 +99,7 @@ try {
       console.log(name, JSON.stringify({images:files.length, importMs:Math.round(imported-start),
         exportMs:Math.round(performance.now()-imported), zipBytes:zip.length}));
       await context.close();
+      serverOffline = false;
     } finally { await browser.close(); }
   }
 } finally { server.close(); }
