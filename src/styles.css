@@ -1365,3 +1365,10 @@ input[type="color"] {
 }
 
 .hidden { display: none !important; }
+
+#offlineStatus {
+  display: block;
+  color: var(--sidebar-muted);
+  text-align: center;
+  margin-bottom: 8px;
+}

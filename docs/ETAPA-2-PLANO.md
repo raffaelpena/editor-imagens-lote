@@ -98,9 +98,9 @@ Confirmadas por inspeção direta do código atual (`src/core/*`, `src/app.js`, 
   - Alterado: `src/app.js` (integração da navegação, gestão de projetos, toggle Lista/Grade e modais — sem alterar algoritmos em `src/core/rules.js`, `image-processor.js`, `zip-builder.js`, `csv-exporter.js`)
   - Alterado: `tests/e2e-browser.test.mjs` (novos cenários E2E para projetos, renomeação/exclusão com confirmação, troca Lista/Grade e preservação total do fluxo de imagem/ZIP/CSV)
   - Alterado: `.github/workflows/ci.yml` (executar também `tests/projects.test.mjs`)
-- **Subetapa 2.2 (futura, após autorização):**
+- **Subetapa 2.2:**
   - `src/storage/idb.js`, integração em `src/app.js`, testes de persistência após `F5` e migração de versão.
-- **Subetapa 2.3 (futura, após 2.2):**
+- **Subetapa 2.3:**
   - `manifest.webmanifest`, `sw.js`, ícones PWA, registro seguro no `src/app.js` e testes E2E offline.
 
 ---
@@ -126,5 +126,22 @@ Confirmadas por inspeção direta do código atual (`src/core/*`, `src/app.js`, 
 | :--- | :--- | :--- | :---: |
 | **Ajuste CI** | Estabilizar inicialização do Chrome headless no E2E (causa raiz do run `48857660749`) | Não altera app nem mascara asserções | Executado antes da 2.1 |
 | **Subetapa 2.1** | Layout desktop (sidebar, projetos recentes, painel de ferramentas, Lista/Grade) + gestão real de projetos em memória (`ProjectRepository`) + testes unitários e E2E | Sem IndexedDB, sem PWA/SW, sem Supabase, sem GTIN/SIG | **Em execução agora** |
-| **Subetapa 2.2** | Persistência local real em IndexedDB (`EditorImagensDB`), migrações, recuperação após `F5`, estratégia de espaço para imagens e testes de reload | Sem PWA/SW, sem Supabase, sem GTIN/SIG | Aguardando autorização |
-| **Subetapa 2.3** | PWA instalável (`manifest.webmanifest`, ícones), Service Worker offline seguro para GitHub Pages e teste E2E offline | Sem Supabase, sem GTIN/SIG | Aguardando autorização |
+| **Subetapa 2.2** | Persistência local real em IndexedDB (`EditorImagensDB`), migrações, recuperação após `F5`, estratégia de espaço para imagens e testes de reload | Sem PWA/SW, sem Supabase, sem GTIN/SIG | Implementada |
+| **Subetapa 2.3** | PWA instalável (`manifest.webmanifest`, ícones), Service Worker offline seguro para GitHub Pages e teste E2E offline | Sem Supabase, sem GTIN/SIG | Implementada |
+
+### Operação offline e atualização
+
+Abra o editor com rede via HTTPS ou localhost e aguarde “Editor disponível offline”.
+Use o mesmo perfil do navegador e o mesmo endereço para voltar sem rede.
+Limpar os dados do site pode apagar o cache e os projetos. As imagens continuam
+apenas na sessão. Exporte o lote antes de fechar.
+
+Ao publicar mudanças, atualize a lista de arquivos em `sw.js` e incremente a
+versão do cache. A instalação exige todos os arquivos. Uma nova versão aguarda
+o fechamento das abas antigas e remove somente caches antigos deste editor e escopo.
+
+A suíte de navegador roda com perfis separados online e offline. Após o primeiro
+acesso, o cenário offline bloqueia o servidor e a rede da página, desativa o
+cache HTTP e abre a raiz do subdiretório antes de repetir os fluxos do editor.
+A instalação via menu do sistema e a reabertura após encerrar o navegador
+continuam como verificações manuais.

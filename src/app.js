@@ -1417,3 +1417,37 @@ async function initApp() {
 }
 
 initApp();
+
+async function registerOfflineEditor() {
+  const status = document.getElementById('offlineStatus');
+  if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+    status.textContent = 'Modo offline indisponível';
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.register(
+      new URL('../sw.js', import.meta.url), { updateViaCache: 'none' }
+    );
+    const render = () => {
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        status.textContent = 'Atualização disponível. Salve o trabalho e feche todas as abas do editor para atualizar.';
+      } else if (registration.active?.state === 'activated') {
+        status.textContent = 'Editor disponível offline';
+      } else if (!registration.installing && !registration.active) {
+        status.textContent = 'Modo offline indisponível';
+      }
+    };
+    const observe = () => {
+      registration.installing?.addEventListener('statechange', render);
+      registration.active?.addEventListener('statechange', render);
+      render();
+    };
+    registration.addEventListener('updatefound', observe);
+    navigator.serviceWorker.addEventListener('controllerchange', render);
+    observe();
+  } catch {
+    status.textContent = 'Modo offline indisponível';
+  }
+}
+
+registerOfflineEditor();

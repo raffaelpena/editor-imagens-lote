@@ -168,6 +168,7 @@ function assertWebpMagic(buf) {
 // ------------------------------------------------------------------
 function startStaticServer(dir) {
   const mimeTypes = {
+    '.webmanifest': 'application/manifest+json',
     '.html': 'text/html; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
@@ -180,7 +181,11 @@ function startStaticServer(dir) {
   };
 
   const server = http.createServer((req, res) => {
-    const cleanUrl = (req.url || '/').split('?')[0];
+    if (server.offline || !req.url.startsWith('/editor-imagens-lote/')) {
+      res.writeHead(503).end();
+      return;
+    }
+    const cleanUrl = req.url.slice('/editor-imagens-lote'.length).split('?')[0];
     const relPath = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
     const fullPath = path.resolve(dir, relPath);
     if (!fullPath.startsWith(dir) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
@@ -196,7 +201,7 @@ function startStaticServer(dir) {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}/editor-imagens-lote` });
     });
   });
 }
@@ -277,7 +282,10 @@ async function waitForFile(dir, predicate, timeoutMs = 10000) {
 // ------------------------------------------------------------------
 // E2E Test Suite
 // ------------------------------------------------------------------
-describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () => {
+describe('Editor online', () => editorSuite(false));
+describe('Editor offline', () => editorSuite(true));
+
+function editorSuite(offline) {
   const browserBin = findBrowserBinary();
   let server;
   let baseUrl;
@@ -450,6 +458,38 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
     assert.equal(info.summary, '0 regras • 0 imagens');
     assert.equal(info.zipDisabled, true);
     assert.equal(info.csvDisabled, true);
+  });
+
+  if (offline) test('PWA starts from the Pages subdirectory without network or HTTP cache', async () => {
+    const ready = await evaluate(`Promise.race([
+      navigator.serviceWorker.ready.then(reg => reg.scope),
+      new Promise(resolve => setTimeout(() => resolve(null), 8000))
+    ])`);
+    assert.equal(ready, baseUrl + '/');
+    const manifest = await evaluate("fetch('./manifest.webmanifest').then(r => r.json())");
+    assert.equal(manifest.start_url, './');
+    assert.equal(manifest.scope, './');
+    assert.equal(manifest.display, 'standalone');
+    assert.deepEqual(manifest.icons.map(icon => icon.sizes), ['192x192', '512x512']);
+
+    // Keep the server unavailable for the entire image, export and IndexedDB suite.
+    server.offline = true;
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }, sessionId);
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0
+    }, sessionId);
+    const loaded = new Promise(resolve => cdp.on('Page.loadEventFired', resolve));
+    await cdp.send('Page.navigate', { url: baseUrl + '/' }, sessionId);
+    await loaded;
+    assert.equal(await evaluate('navigator.onLine'), false);
+    assert.equal(await evaluate('navigator.serviceWorker.controller?.scriptURL'), baseUrl + '/sw.js');
+    assert.equal(await evaluate("document.querySelector('#headerSummary').textContent"), '0 regras • 0 imagens');
+    assert.deepEqual(await evaluate(`Promise.all([192, 512].map(async size => {
+      const img = new Image();
+      img.src = './icons/' + size + '.png';
+      await img.decode();
+      return [img.naturalWidth, img.naturalHeight];
+    }))`), [[192, 192], [512, 512]]);
   });
 
   test('2. Multiple real images import with accurate natural dimensions', async () => {
@@ -950,4 +990,4 @@ describe('E2E Browser Validation (Headless Chrome + Real Canvas/ZIP/CSV)', () =>
     assert.deepEqual(pageExceptions, [], `Uncaught exceptions detected: ${pageExceptions.join('; ')}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join('; ')}`);
   });
-});
+}
