@@ -25,7 +25,7 @@ try {
     grant select,insert,update,delete on storage.objects to anon,authenticated;
     insert into auth.users values('${a}');
   `);
-  await run(await readFile(new URL('../migrations/202612160001_editor.sql',import.meta.url),'utf8'));
+  await run(await readFile(new URL('../migrations/20261216150222_202612160001_editor.sql',import.meta.url),'utf8'));
   await run(`insert into auth.users values('${b}')`);
   assert.deepEqual(await rows('select public from storage.buckets'),[{public:false}]);
   await login(a);

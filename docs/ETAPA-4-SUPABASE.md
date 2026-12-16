@@ -3,7 +3,7 @@
 ## Configuração
 
 1. Use um projeto Supabase dedicado de homologação. Confira se não há tabelas com os mesmos nomes nem bucket `product-media`. A migração cria perfis e espaços pessoais também para usuários existentes. Revise a migração antes de aplicá-la pelo SQL Editor ou fluxo de migrations.
-2. Aplique uma vez [202612160001_editor.sql](../supabase/migrations/202612160001_editor.sql). O esquema `editor_private` deve ficar fora dos esquemas expostos pela API. Mantenha RLS ativo em Storage.
+2. Aplique uma vez [20261216150222_202612160001_editor.sql](../supabase/migrations/20261216150222_202612160001_editor.sql). O esquema `editor_private` deve ficar fora dos esquemas expostos pela API. Mantenha RLS ativo em Storage.
 3. Habilite e-mail e senha e configure a URL do site para a versão que está sendo testada. O cadastro pode exigir confirmação por e-mail. Depois de confirmar, entre manualmente.
 4. Configure [config.js](../src/cloud/config.js) com a URL HTTPS do projeto e exclusivamente a chave publishable ou anon. Nunca use secret ou service_role. Incremente a versão do cache em sw.js. Feche as abas da versão anterior para ativar a atualização.
 
@@ -48,3 +48,7 @@ quando a URL definitiva de implantação for configurada.
 O cliente passa a usar exclusivamente a chave publishable do PAPADOG.
 Nenhuma credencial administrativa foi incluída no repositório.
 O editor ainda não sincroniza produtos, projetos ou fotos automaticamente.
+
+A Management API registrou a versão 20261216150222, com nome 202612160001_editor.
+O arquivo versionado usa esse identificador atribuído pelo servidor para evitar
+reaplicação da migração em futuros comandos da CLI.
