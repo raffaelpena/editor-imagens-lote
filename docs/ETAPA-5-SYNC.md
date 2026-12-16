@@ -19,3 +19,6 @@ Banco de sincronização v2 preserva a fila e adiciona registros por escopo. Pre
 
 ## Executor inicial
 Novos jobs incluem snapshot imutável. Executor manual de atualizações condicionais mantém falhas e bloqueia operações dependentes. Jobs antigos sem snapshot e criações ficam pendentes. Resposta perdida após escrita pode exigir reconciliação manual; não há garantia de exactly-once. Ainda não ligado à interface ou sessão; exclusão, criação, leitura/importação e testes reais pendentes.
+
+## Criação e recuperação
+Criação por UUID estável sem upsert. Após falha, leitura confirma somente estado desejado com versão esperada e registro não excluído; não comprova autoria da operação. Divergências ficam pendentes. Testes simulados; integração de interface e validação real ainda pendentes.

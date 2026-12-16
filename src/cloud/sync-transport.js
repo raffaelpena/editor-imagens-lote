@@ -24,6 +24,13 @@ export function createSyncTransport(config,identity,getToken,request=fetch) {
   }
   return {
     read:(entity,id)=>send(entity,filter(id)),
+    async create(entity,id,patch) {
+      filter(id);
+      if(!Object.hasOwn(fields,entity)||!Object.keys(patch).length||Object.keys(patch).some(k=>!fields[entity].includes(k))) throw Error('Campos inválidos');
+      const rows=await send(entity,'','POST',{...patch,id,workspace_id:workspaceId});
+      if(!Array.isArray(rows)||rows.length!==1) throw Error('Criação não confirmada');
+      return rows[0];
+    },
     async update(entity,id,version,patch) {
       if(!Number.isInteger(version)||version<1||!Object.hasOwn(fields,entity)) throw Error('Versão ou entidade inválida');
       const keys=Object.keys(patch);
