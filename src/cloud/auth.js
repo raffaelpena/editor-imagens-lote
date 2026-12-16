@@ -1,3 +1,4 @@
+import { createSyncTransport } from './sync-transport.js';
 export function publicConfig(url, key) {
   if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(url)) return null;
   if (!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) {
@@ -13,6 +14,14 @@ export function publicConfig(url, key) {
 // A sessão permanece somente nesta aba, fora de projetos e do cache offline.
 export function createAuth(config, request = fetch) {
   let session = null;
+  let generation = 0;
+  const transports = new Set();
+  function invalidate() {
+    generation++;
+    session = null;
+    for (const transport of transports) transport.close();
+    transports.clear();
+  }
 
   async function send(path, body, token) {
     const headers = { apikey: config.key };
@@ -34,26 +43,39 @@ export function createAuth(config, request = fetch) {
 
   return {
     async enter(email, password, signup = false) {
+      invalidate();
+      const attempt = generation;
       const endpoint = signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password';
       const result = await send(endpoint, { email, password });
+      if (attempt !== generation) throw Error('Sessão encerrada.');
       if (!result?.access_token && signup) return null;
       if (!result?.access_token || !result.user?.id || !(result.expires_in > 0)) {
         throw Error('Resposta de autenticação incompleta.');
       }
-      session = result;
+      session = { ...result, expiresAt: Date.now() + result.expires_in * 1000 };
       return { email: result.user.email, expiresIn: result.expires_in };
     },
     async personalSpace() {
-      if (!session) throw Error('Entre novamente.');
+      if (!session || Date.now() >= session.expiresAt) throw Error('Entre novamente.');
+      const current = session;
       const spaces = await send('/rest/v1/workspaces?select=id,name,owner_id&kind=eq.personal', null, session.access_token);
-      if (spaces.length !== 1 || spaces[0].owner_id !== session.user.id) throw Error('Espaço pessoal indisponível.');
+      if (session !== current || spaces.length !== 1 || spaces[0].owner_id !== current.user.id) throw Error('Espaço pessoal indisponível.');
       return spaces[0];
+    },
+    async syncTransport() {
+      const current = session;
+      const space = await this.personalSpace();
+      if (!current || session !== current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
+      const transport = createSyncTransport(config, {userId:current.user.id, workspaceId:space.id},
+        () => session === current && Date.now() < current.expiresAt ? current.access_token : null, request);
+      transports.add(transport);
+      return transport;
     },
     async leave() {
       const token = session?.access_token;
-      session = null;
+      invalidate();
       if (token) await send('/auth/v1/logout?scope=local', {}, token);
     },
-    expire() { session = null; },
+    expire() { invalidate(); },
   };
 }

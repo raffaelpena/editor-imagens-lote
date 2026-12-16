@@ -10,3 +10,6 @@
 - Dados locais atuais são compartilhados pelo perfil do navegador: não importar dados privados da nuvem nesse armazenamento sem isolamento por conta.
 ## Estado
 Modelo puro de reconciliação e chave de escopo adicionados com testes. Ainda não conectado à interface, IndexedDB ou API. Próximo passo: armazenamento isolado e transporte autenticado com controle de versão. Nenhuma migração ou upload nesta subetapa.
+
+## Transporte e sessão
+Fila separada por identidade, transporte REST com atualização condicional por versão e vínculo à sessão pessoal. Logout e expiração invalidam os transportes. CI inclui os testes de sincronização explicitamente. Ainda não há execução de fila, armazenamento privado de registros locais ou interface de sincronização.
