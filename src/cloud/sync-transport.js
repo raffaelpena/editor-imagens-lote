@@ -1,0 +1,37 @@
+import {syncScope} from './sync-model.js';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const fields={projects:['name','snapshot'],products:['name','supplier','primary_gtin','primary_sig_code','notes']};
+export function createSyncTransport(config,identity,getToken,request=fetch) {
+  const {userId,workspaceId}=identity;
+  syncScope(userId,workspaceId);
+  const controller=new AbortController();
+  async function send(entity,query,method='GET',body) {
+    if(!Object.hasOwn(fields,entity)) throw Error('Entidade inválida');
+    if(controller.signal.aborted) throw Error('Sessão encerrada');
+    const token=await getToken();
+    if(!token || controller.signal.aborted) throw Error('Sessão encerrada');
+    const response=await request(config.origin+'/rest/v1/'+entity+'?'+query,{
+      method,headers:{apikey:config.key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'},
+      body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',cache:'no-store',redirect:'error',
+      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])
+    });
+    if(!response.ok) throw Object.assign(Error('Falha de sincronização'),{status:response.status});
+    return response.json();
+  }
+  function filter(id) {
+    if(!uuid.test(id)) throw Error('ID inválido');
+    return 'workspace_id=eq.'+workspaceId+'&id=eq.'+id;
+  }
+  return {
+    read:(entity,id)=>send(entity,filter(id)),
+    async update(entity,id,version,patch) {
+      if(!Number.isInteger(version)||version<1||!Object.hasOwn(fields,entity)) throw Error('Versão ou entidade inválida');
+      const keys=Object.keys(patch);
+      if(!keys.length||keys.some(k=>!fields[entity].includes(k))) throw Error('Campos inválidos');
+      const rows=await send(entity,filter(id)+'&version=eq.'+version,'PATCH',patch);
+      if(!Array.isArray(rows)||rows.length!==1) throw Error('Conflito ou registro indisponível');
+      return rows[0];
+    },
+    close:()=>controller.abort()
+  };
+}
