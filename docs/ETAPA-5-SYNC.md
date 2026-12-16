@@ -40,3 +40,6 @@ Registro explícito em product_assets, consulta paginada, versão e parent_asset
 
 ## Fila persistente de mídia
 Banco v3 adiciona mediaJobs por escopo; Blob e metadados persistem até confirmação de objeto e registro. Repetição usa caminho por hash e registro idempotente. Sem exclusão automática de órfãos, sem garantia contra concorrência entre abas, sem alocação automática de versão. Teste simulado do executor; IndexedDB real e interface pendentes.
+
+## Interface experimental de mídia
+Produtos remotos exibem fotos paginadas, seleção explícita de arquivos originais e envio manual da fila. Download verificado para arquivo do usuário. Não importa fotos no catálogo legado, não aloca versões automaticamente, não elimina órfãos. Requer validação de navegador e serviço antes de merge.

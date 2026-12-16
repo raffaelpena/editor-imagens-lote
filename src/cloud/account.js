@@ -1,3 +1,4 @@
+import {scopedMediaQueue,createMediaExecutor} from './media-queue.js';
 import {openEditorDb,IndexedDbProjectRepository} from '../storage/idb.js';
 import {openCatalog,listProducts} from '../catalog/storage.js';
 import {openSyncQueue,scopedQueue} from './sync-queue.js';
@@ -39,6 +40,10 @@ export function setupAccount(navigate) {
         for(const row of rows){
           const line=document.createElement('p');line.textContent=String(row.name??'Sem nome')+' ';
           const save=document.createElement('button');save.type='button';save.textContent='Baixar para minha conta';line.append(save);result.append(line);
+          if(entity==='products'){
+            const photos=document.createElement('button');photos.type='button';photos.textContent='Fotos';line.append(photos);
+            photos.onclick=()=>showPhotos(row,attempt);
+          }
           save.onclick=async()=>{
             if(attempt!==generation)return;
             save.disabled=true;let db,records;
@@ -60,6 +65,65 @@ export function setupAccount(navigate) {
       finally{transport?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
     };
   }
+  async function showPhotos(product,attempt,offset=0){
+    if(attempt!==generation)return;
+    let transport;
+    try{
+      transport=await auth.mediaTransport();
+      const assets=await transport.listAssets(product.id,offset);
+      if(attempt!==generation)return;
+      result.replaceChildren();
+      const title=document.createElement('p');title.textContent='Fotos de '+product.name;result.append(title);
+      const picker=document.createElement('input');picker.type='file';picker.accept='image/jpeg,image/png,image/webp,image/gif,image/bmp';picker.multiple=true;result.append(picker);
+      const stage=document.createElement('button');stage.type='button';stage.textContent='Preparar fotos originais';result.append(stage);
+      stage.onclick=async()=>{
+        if(attempt!==generation||!picker.files.length||!confirm('Preparar fotos para envio à sua conta?'))return;
+        let db;stage.disabled=true;let count=0;
+        try{
+          const space=await auth.personalSpace();db=await openSyncQueue();
+          if(attempt!==generation)return;
+          const queue=scopedMediaQueue(db,space.owner_id,space.id);
+          for(const file of Array.from(picker.files)){
+            if(attempt!==generation)break;
+            await queue.stage(product.id,'original',file,file.name);count++;
+          }
+          if(attempt===generation)stage.textContent=count+' fotos preparadas';
+        }catch{if(attempt===generation)stage.textContent=count+' preparadas; restante não confirmado';}
+        finally{db?.close();stage.disabled=false;}
+      };
+      for(const asset of assets){
+        const line=document.createElement('p');line.textContent=asset.file_name+' · v'+asset.version_number+' ';
+        const download=document.createElement('button');download.type='button';download.textContent='Baixar arquivo';line.append(download);result.append(line);
+        download.onclick=async()=>{
+          if(attempt!==generation)return;
+          let t;download.disabled=true;
+          try{
+            t=await auth.mediaTransport();const blob=await t.download(asset);
+            if(attempt!==generation)return;
+            const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=asset.file_name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+          }catch{if(attempt===generation)download.textContent='Falha no download';}
+          finally{t?.close();download.disabled=false;}
+        };
+      }
+      for(const [label,delta,enabled] of [['Anterior',-50,offset>0],['Próxima',50,assets.length===50]]){
+        const page=document.createElement('button');page.type='button';page.textContent=label;page.disabled=!enabled;page.onclick=()=>showPhotos(product,attempt,offset+delta);result.append(page);
+      }
+    }catch{if(attempt===generation)result.textContent='Não foi possível consultar fotos.';}
+    finally{transport?.close();}
+  }
+  const mediaSend=document.createElement('button');mediaSend.type='button';mediaSend.textContent='Enviar fila de fotos';buttons.push(mediaSend);cloud.append(mediaSend);
+  mediaSend.onclick=async()=>{
+    const attempt=generation;let db,transport,executor;
+    buttons.forEach(b=>b.disabled=true);result.textContent='Enviando fotos…';
+    try{
+      const space=await auth.personalSpace();transport=await auth.mediaTransport();db=await openSyncQueue();
+      if(attempt!==generation)return;
+      executor=createMediaExecutor(scopedMediaQueue(db,space.owner_id,space.id),transport);
+      const outcomes=await executor.run();
+      if(attempt===generation)result.textContent=outcomes.filter(x=>x.status==='confirmed').length+' fotos confirmadas; '+outcomes.filter(x=>x.status==='pending').length+' pendentes.';
+    }catch{if(attempt===generation)result.textContent='Envio interrompido. Tente novamente.';}
+    finally{executor?.close();transport?.close();db?.close();if(attempt===generation)buttons.forEach(b=>b.disabled=false);}
+  };
   const local=document.createElement('button');local.type='button';local.textContent='Selecionar dados locais para enviar';buttons.push(local);cloud.append(local);
   local.onclick=async()=>{
     const attempt=generation;let db,cat;
