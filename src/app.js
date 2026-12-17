@@ -138,6 +138,7 @@ const el = {
   btnClearList: document.getElementById('btnClearList'),
   optIgnoreExt: document.getElementById('optIgnoreExt'),
   optPartialMatch: document.getElementById('optPartialMatch'),
+  exportScope: document.getElementById('exportScope'),
   optOnlyMatched: document.getElementById('optOnlyMatched'),
 
   optEnableResize: document.getElementById('optEnableResize'),
@@ -333,6 +334,7 @@ function applySnapshotToEditor(snapshot) {
     el.optIgnoreExt.checked = mo.ignoreExt ?? true;
     el.optPartialMatch.checked = mo.partialMatch ?? false;
     el.optOnlyMatched.checked = mo.onlyMatched ?? false;
+    el.exportScope.value = el.optOnlyMatched.checked ? 'matched' : 'all';
 
     const rc = snapshot.resizeConfig || {};
     el.optEnableResize.checked = rc.enabled ?? true;
@@ -1084,9 +1086,20 @@ function updateHeaderSummary() {
   el.headerSummary.textContent = `${state.rules.length} regras • ${state.images.length} imagens`;
 }
 
+el.exportScope.addEventListener('change', () => {
+  el.optOnlyMatched.checked = el.exportScope.value === 'matched';
+  onPersistedFieldChanged();
+  renderImages();
+});
+
+function includedInExport(match) {
+  if (match.blocked) return false;
+  if (el.exportScope.value === 'unmatched') return !match.matched;
+  return !(el.exportScope.value === 'matched' || el.optOnlyMatched.checked) || match.matched;
+}
+
 function renderImages() {
   const cfg = getResizeConfig();
-  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   let matchedCount = 0;
   let unmatchedCount = 0;
@@ -1095,7 +1108,7 @@ function renderImages() {
   const enriched = state.images.map((img) => {
     const match = computeMatch(img);
     const dims = computeTargetDimensions(img.width, img.height, cfg);
-    const skipped = Boolean(match.blocked) || (onlyMatched && !match.matched);
+    const skipped = !includedInExport(match);
     if (match.matched) matchedCount++;
     else unmatchedCount++;
     if (!skipped) exportableCount++;
@@ -1145,13 +1158,13 @@ function renderImages() {
       : `${cfg.width || 'Auto'}×${cfg.height || 'Auto'}px`
     : 'resolução original';
 
-  el.exportSummary.innerHTML = `Pronto para exportar <strong>${exportableCount}</strong> ${exportableCount === 1 ? 'imagem' : 'imagens'} (${matchedCount} renomeada(s) &bull; ${resizeDesc})`;
+  el.exportSummary.innerHTML = `Pronto para exportar <strong>${exportableCount}</strong> ${exportableCount === 1 ? 'imagem' : 'imagens'} (${enriched.filter(({match, skipped}) => match.matched && !skipped).length} renomeada(s) &bull; ${resizeDesc})`;
 
   const blocked = enriched.filter(item => item.match.blocked).length;
   if (blocked) el.exportSummary.append(' • ' + blocked + ' bloqueada(s) fora do ZIP e CSV.');
   const noMatch = enriched.filter(({match}) => !match.blocked && !match.matched).length;
   if (noMatch) el.exportSummary.append(' • ' + noMatch + ' sem correspondência' +
-    (onlyMatched ? ' fora do ZIP e CSV.' : ' incluída(s) com o nome original ou manual.'));
+    (includedInExport({matched: false}) ? ' incluída(s) com o nome original ou manual.' : ' fora do ZIP e CSV.'));
   const filtered = enriched.filter(({ img, match }) => {
     if (state.filter === 'matched' && !match.matched) return false;
     if (state.filter === 'unmatched' && match.matched) return false;
@@ -1351,11 +1364,10 @@ async function downloadSingleImage(img) {
 async function exportZip(retryOnly = false) {
   if (zipRunning) return;
   const cfg = getResizeConfig();
-  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   const queue = state.images
     .map((img) => ({ img, match: computeMatch(img) }))
-    .filter((item) => !item.match.blocked && (!onlyMatched || item.match.matched) &&
+    .filter((item) => includedInExport(item.match) &&
       (!retryOnly || zipFailures.has(item.img.id)));
 
   if (queue.length === 0) {
@@ -1419,12 +1431,11 @@ retryZip.addEventListener('click', () => exportZip(true));
 
 el.btnExportCsv.addEventListener('click', () => {
   const cfg = getResizeConfig();
-  const onlyMatched = !catalog.enabled() && el.optOnlyMatched.checked;
 
   const items = [];
   for (const img of state.images) {
     const match = computeMatch(img);
-    if (match.blocked || (onlyMatched && !match.matched)) continue;
+    if (!includedInExport(match)) continue;
     const dims = computeTargetDimensions(img.width, img.height, cfg);
     items.push({
       originalName: img.name,
