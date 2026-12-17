@@ -42,6 +42,10 @@ export function createAuth(config, request = fetch) {
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) {
+      if (path === '/functions/v1/platform-invite') {
+        const failure = await response.json().catch(() => null);
+        throw Error(failure?.error || 'Não foi possível gerar o link de cadastro.');
+      }
       if (response.status === 429) throw Error('Muitas tentativas. Aguarde antes de tentar novamente.');
       if (response.status === 422) throw Error('Confira o e-mail e os requisitos da senha.');
       throw Error('Não foi possível concluir. Confira as credenciais e a confirmação do e-mail.');
@@ -58,6 +62,13 @@ export function createAuth(config, request = fetch) {
   }
 
   return {
+    async createPlatformInvite(email) {
+      const current = session;
+      if (!current || Date.now() >= current.expiresAt) throw Error('Entre novamente.');
+      const result = await send('/functions/v1/platform-invite', {email}, current.access_token);
+      if (session !== current || Date.now() >= current.expiresAt) throw Error('Sessão encerrada.');
+      return result.link;
+    },
     createTeam: name => teamRequest('create_team', {team_name:name}),
     inviteMember: (team, email, role) => teamRequest('invite_member', {
       team_id:team, recipient:email, member_role:role

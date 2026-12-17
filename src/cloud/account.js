@@ -465,6 +465,35 @@ export function setupAccount(navigate) {
     inviteCode.value = '';
     await refreshTeams(attempt,id);
   });
+  const platformInvite = teamForm(teamActions, 'Gerar link de cadastro', async attempt => {
+    try {
+      platformLink.value = '';
+      platformLink.hidden = true;
+      platformLink.style.display = 'none';
+      const link = await auth.createPlatformInvite(platformEmail.value.trim());
+      if (attempt !== generation) return;
+      platformLink.value = link;
+      platformLink.hidden = false;
+      platformLink.style.display = 'block';
+
+      return 'Copie o link e envie apenas ao destinatário.';
+    } catch (error) {
+      return error.message;
+    }
+  });
+  const platformForm = platformInvite.fields.closest('form');
+  platformForm.hidden = true;
+  const platformEmail = labeledInput(platformInvite.fields, 'E-mail para criar conta', 'email', 254);
+  const platformLink = document.createElement('input');
+  platformLink.type = 'text';
+  platformLink.readOnly = true;
+  platformLink.addEventListener('focus', () => platformLink.select());
+  platformLink.style.display = 'none';
+  platformLink.hidden = true;
+      platformLink.style.display = 'none';
+  platformLink.setAttribute('aria-label', 'Link individual de cadastro');
+  platformInvite.fields.append(platformInvite.submit, platformLink);
+
   const inviteCode = labeledInput(accept.fields,'Código do convite','text',36);
   inviteCode.autocomplete = 'off';
   accept.fields.append(accept.submit);
@@ -531,6 +560,9 @@ export function setupAccount(navigate) {
     offsets.projects = offsets.products = 0;
     scopeStatus.textContent = '';
     teamManager.replaceChildren();
+    platformForm.hidden = true;
+    platformLink.hidden = true;
+      platformLink.style.display = 'none';
     for (const form of teamActions.querySelectorAll('form')) {
       form.reset();
       form.querySelector('[role=status]').textContent = '';
@@ -567,6 +599,7 @@ export function setupAccount(navigate) {
       try {
         const space = await auth.activeSpace();
         const attempt = generation;
+        platformForm.hidden = user.email?.toLowerCase() !== 'rafaelten60@gmail.com';
         cloud.classList.remove('hidden');
         scopeStatus.textContent = 'Espaço ativo: Pessoal';
         try {
