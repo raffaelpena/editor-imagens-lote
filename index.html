@@ -220,6 +220,7 @@
                   </label>
                   <input class="hidden" id="catalogTemplate" aria-label="Modelo personalizado" value="{fornecedor}_{sig}_{seq}">
                   <small>Busca exata pelo nome sem extensão. O modo catálogo vale para esta sessão. Salve fotos explicitamente para mantê-las neste navegador.</small>
+                  <button id="saveOriginals" type="button" class="btn btn-secondary">Salvar originais vinculados no catálogo</button>
                   <button id="saveVersions" type="button" class="btn btn-secondary">Salvar versões processadas no catálogo</button>
                 </div>
               </div>
@@ -475,7 +476,8 @@
                 <label>Outros SIGs deste fornecedor, separados por |<input name="sigs"></label>
                 <label><input type="checkbox" name="internal"> Confirmo que os GTINs inválidos são códigos internos</label>
                 <label class="hidden" id="attachLabel"><input type="checkbox" name="attach"> Salvar também a foto original neste navegador</label>
-                <button class="btn btn-primary" type="submit">Salvar produto</button>
+                <label>Fotos originais<input type="file" name="originals" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"></label>
+                <button class="btn btn-primary" type="submit">Salvar produto e vínculos</button>
               </div>
             </form>
             <section id="productPhotos" class="card hidden">

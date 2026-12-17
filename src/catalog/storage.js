@@ -35,8 +35,8 @@ export function listProducts(db) {
   });
 }
 
-export function saveProducts(db, entries, editing = false, allowDuplicate = false) {
-  return transaction(db, ['products'], 'readwrite', (tx, done, fail) => {
+export function saveProducts(db, entries, editing = false, allowDuplicate = false, photos = []) {
+  return transaction(db, photos.length ? ['products', 'photos'] : ['products'], 'readwrite', (tx, done, fail) => {
     const store = tx.objectStore('products');
     const req = store.getAll();
     req.onsuccess = () => {
@@ -46,6 +46,9 @@ export function saveProducts(db, entries, editing = false, allowDuplicate = fals
         const previous = editing && req.result.find(p => p.id === entries[0].id);
         if (!allowDuplicate) checkConflicts(others, entries, previousKeys(previous));
         for (const entry of entries) editing ? store.put(entry) : store.add(entry);
+        for (const file of photos) tx.objectStore('photos').add({
+          id: crypto.randomUUID(), productId: entries[0].id, created: Date.now(), file, kind: 'Original',
+        });
       } catch (error) { fail(error); }
     };
   });

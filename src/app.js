@@ -1502,9 +1502,18 @@ async function* processedVersions() {
   }
 }
 
+function* originalVersions() {
+  for (const img of state.images) {
+    const match = computeMatch(img);
+    if (match.selected && match.matched && !match.blocked) {
+      yield { id: match.selected.id, file: img.file };
+    }
+  }
+}
+
 const catalog = setupCatalog({
   navigate: setActiveView, render: renderImages, notify: showToast,
-  addFiles, download: triggerBlobDownload, versions: processedVersions,
+  addFiles, download: triggerBlobDownload, versions: processedVersions, originals: originalVersions,
 });
 
 setupAccount(setActiveView);
