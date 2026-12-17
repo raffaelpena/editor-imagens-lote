@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Definir senha · Editor em Lote</title>
+<link rel="stylesheet" href="../styles.css">
+<main class="account-panel card">
+  <div class="card-header"><h1>Definir sua senha</h1></div>
+  <div class="card-body">
+    <p id="message" role="status"></p>
+    <form id="password-form" class="catalog-stack" hidden>
+      <label>Nova senha <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button class="btn btn-primary" type="submit">Salvar senha</button>
+    </form>
+    <a href="../../">Abrir o editor</a>
+  </div>
+</main>
+<script type="module" src="./convite.js"></script>
+</html>
