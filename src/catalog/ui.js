@@ -3,7 +3,7 @@ import { splitFilename } from '../core/rules.js';
 import { product, indexProducts, catalogMatch, parseSheet, validGtin, mergeCodes } from './model.js';
 import { openCatalog, listProducts, saveProducts, removeProduct, getPhotos, addPhotos, removePhoto } from './storage.js';
 
-export function setupCatalog({ navigate, render, notify, addFiles, download, versions }) {
+export function setupCatalog({ navigate, render, notify, addFiles, download, versions, originals }) {
   const byId = id => document.getElementById(id);
   const source = byId('renameSource');
   const pattern = byId('catalogPattern');
@@ -131,15 +131,21 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
     try {
       let entry = product({ ...Object.fromEntries(new FormData(form)), id: editing });
       const attach = pendingImage && form.elements.attach.checked ? pendingImage.file : null;
+      const photos = Array.from(form.elements.originals.files);
+      for (const file of photos) {
+        if (!/^image\/(png|jpeg|webp|gif|bmp)$/.test(file.type)) throw Error('Formato de foto inválido.');
+        (await createImageBitmap(file)).close();
+      }
+      if (attach) photos.push(attach);
       try {
-        await saveProducts(db, [entry], Boolean(editing));
+        await saveProducts(db, [entry], Boolean(editing), false, photos);
       } catch (error) {
         if (!error.existing) throw error;
         const existing = error.existing;
         const dialog = byId('catalogConflict');
         byId('conflictDetail').textContent = existing.name + ' · ' + (existing.supplier || 'Sem fornecedor')
           + '. O vínculo mantém o nome e o fornecedor existentes. Apenas SIGs do mesmo fornecedor serão adicionados.';
-        dialog.querySelector('[value="merge"]').textContent = attach ? 'Vincular códigos e foto ao existente' : 'Vincular códigos ao existente';
+        dialog.querySelector('[value="merge"]').textContent = photos.length ? 'Vincular códigos e fotos ao existente' : 'Vincular códigos ao existente';
         dialog.returnValue = 'cancel';
         const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
         dialog.showModal();
@@ -147,22 +153,16 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
         if (dialog.returnValue === 'open') return await edit(existing);
         if (dialog.returnValue === 'merge') {
           entry = mergeCodes(existing, entry);
-          await saveProducts(db, [entry], true);
+          await saveProducts(db, [entry], true, false, photos);
         } else if (dialog.returnValue === 'separate') {
-          await saveProducts(db, [entry], Boolean(editing), true);
+          await saveProducts(db, [entry], Boolean(editing), true, photos);
         } else return;
       }
       if (pendingImage) pendingImage.productId = entry.id;
       search.value = '';
       await refresh();
       await edit(entry);
-      if (attach) {
-        try {
-          await addPhotos(db, entry.id, [{ file: attach, kind: 'Original' }]);
-          await showPhotos(entry.id);
-        } catch (error) { throw Error('Produto salvo, mas a foto não foi anexada. ' + error.message); }
-      }
-      notify('Produto salvo neste navegador.', 'success');
+      notify(photos.length ? 'Produto e fotos salvos neste navegador.' : 'Produto salvo neste navegador.', 'success');
     } catch (err) { report(err); }
   };
 
@@ -194,19 +194,21 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
     } catch (err) { report(err); }
   };
 
-  byId('saveVersions').onclick = async ({ currentTarget: button }) => {
+  async function saveBatch(button, files, kind) {
     button.disabled = true;
     let count = 0;
     try {
-      for await (const { id, file } of versions()) {
-        await addPhotos(db, id, [{ file, kind: 'Processada' }]);
+      for await (const { id, file } of files()) {
+        await addPhotos(db, id, [{ file, kind }]);
         count++;
       }
       if (editing) await showPhotos(editing);
       notify(count ? count + ' versões salvas neste navegador.' : 'Nenhuma foto vinculada.', 'info');
     } catch (err) { report(Error(count + ' versões salvas. ' + err.message)); }
     finally { button.disabled = false; }
-  };
+  }
+  byId('saveVersions').onclick = event => saveBatch(event.currentTarget, versions, 'Processada');
+  byId('saveOriginals').onclick = event => saveBatch(event.currentTarget, originals, 'Original');
 
   byId('navCatalog').onclick = () => navigate('catalog');
   byId('navCatalog').disabled = true;
@@ -223,8 +225,8 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
 
   return {
     enabled,
-    match(img, format, sequence) {
-      return catalogMatch(img, index, pattern.value === 'custom' ? custom.value : pattern.value, format, sequence, products);
+    match(img, format, sequence, template = pattern.value === 'custom' ? custom.value : pattern.value) {
+      return catalogMatch(img, index, template, format, sequence, products);
     },
     quick(img) {
       const base = splitFilename(img.name).base;
