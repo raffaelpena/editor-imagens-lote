@@ -3,11 +3,13 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 const params = new URLSearchParams(location.hash.slice(1));
 const token = params.get('access_token');
 const form = document.getElementById('password-form');
+form.classList.add('hidden');
 const message = document.getElementById('message');
 history.replaceState(null, '', location.pathname);
 
 if (token && params.get('type') === 'invite') {
   form.hidden = false;
+  form.classList.remove('hidden');
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const submit = event.submitter;
@@ -34,6 +36,7 @@ if (token && params.get('type') === 'invite') {
       }
       form.reset();
       form.hidden = true;
+      form.classList.add('hidden');
       message.textContent = 'Senha salva. Abra o editor e entre com seu e-mail e a nova senha.';
     } catch {
       message.textContent = 'Falha de conexão. Tente novamente nesta aba.';
