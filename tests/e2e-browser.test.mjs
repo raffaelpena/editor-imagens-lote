@@ -717,6 +717,22 @@ function editorSuite(offline) {
     await until("document.getElementById('zipIssues').hidden");
   });
 
+  if (!offline) test('Export selector downloads all, matched or unmatched images', async () => {
+    for (const [scope, count] of [['matched', 3], ['unmatched', 1], ['all', 4]]) {
+      for (const file of fs.readdirSync(downloadDir)) fs.rmSync(path.join(downloadDir, file));
+      await evaluate(`(() => {
+        const select = document.getElementById('exportScope');
+        select.value = '${scope}';
+        select.dispatchEvent(new Event('change'));
+        btnDownloadZip.click();
+      })()`);
+      const zip = await waitForFile(downloadDir, file => file.endsWith('.zip'));
+      const entries = parseAndVerifyZip(fs.readFileSync(zip));
+      assert.equal(entries.length, count);
+      assert.equal(entries.some(entry => entry.name.startsWith('sem-regra.')), scope !== 'matched');
+    }
+  });
+
   test('6. CSV report download contains UTF-8 BOM, semicolon delimiter and exact renamed mappings', async () => {
     for (const f of fs.readdirSync(downloadDir)) {
       fs.rmSync(path.join(downloadDir, f), { force: true });

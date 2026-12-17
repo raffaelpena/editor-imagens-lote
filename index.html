@@ -185,6 +185,13 @@
                 <button type="button" class="btn btn-secondary" id="btnRetryZip">Exportar apenas as falhas</button>
               </details>
               <div class="export-actions">
+                <label>Baixar
+                  <select id="exportScope" class="btn btn-secondary">
+                    <option value="all">Todas</option>
+                    <option value="matched">Renomeadas</option>
+                    <option value="unmatched">Sem regra</option>
+                  </select>
+                </label>
                 <button type="button" class="btn btn-secondary" id="btnExportCsv" disabled title="Baixar planilha com De -> Para das imagens">
                   Relatório CSV
                 </button>
@@ -315,10 +322,7 @@
                     <input type="checkbox" id="optPartialMatch" />
                     <span>Substituir mesmo se houver texto antes/depois (ex: <code>7891242457058_frente.jpg</code> &rarr; <code>004636-1_frente.jpg</code>)</span>
                   </label>
-                  <label class="check-row">
-                    <input type="checkbox" id="optOnlyMatched" />
-                    <span>Exportar <strong>somente</strong> as imagens encontradas na lista</span>
-                  </label>
+                  <input type="checkbox" id="optOnlyMatched" hidden />
                 </div>
               </div>
             </section>
