@@ -225,8 +225,8 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
 
   return {
     enabled,
-    match(img, format, sequence) {
-      return catalogMatch(img, index, pattern.value === 'custom' ? custom.value : pattern.value, format, sequence, products);
+    match(img, format, sequence, template = pattern.value === 'custom' ? custom.value : pattern.value) {
+      return catalogMatch(img, index, template, format, sequence, products);
     },
     quick(img) {
       const base = splitFilename(img.name).base;

@@ -1077,7 +1077,7 @@ function editorSuite(offline) {
       navCatalog.click();
       productForm.reset();
       productForm.elements.name.value = 'Produto com foto';
-      productForm.elements.gtin.value = '4006381333931';
+      productForm.elements.gtin.value = '96385074';
       productForm.elements.sig.value = 'SIG-FOTO-77';
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 16;
@@ -1088,13 +1088,13 @@ function editorSuite(offline) {
       productForm.requestSubmit();
     })()`);
     await until("photoList.querySelector('img')?.naturalWidth === 16");
-    for (const code of ['4006381333931', 'SIG-FOTO-77']) {
+    for (const code of ['96385074', 'SIG-FOTO-77']) {
       await evaluate(`catalogSearch.value='${code}'; catalogSearch.oninput();`);
       assert.ok(await evaluate("catalogResults.textContent.includes('Produto com foto')"));
-      assert.ok(await evaluate("catalogResults.textContent.includes('4006381333931') && catalogResults.textContent.includes('SIG-FOTO-77')"));
+      assert.ok(await evaluate("catalogResults.textContent.includes('96385074') && catalogResults.textContent.includes('SIG-FOTO-77')"));
     }
     // Keep the fixture catalogue unchanged for subsequent tests.
-    await evaluate("window.confirm = () => true; catalogResults.querySelector('[data-delete]').click()");
+    await evaluate("(() => { const original = window.confirm; window.confirm = () => true; try { catalogResults.querySelector('[data-delete]').click(); } finally { window.confirm = original; } })()");
     await until("catalogCount.textContent === '0 de 2'");
   });
 

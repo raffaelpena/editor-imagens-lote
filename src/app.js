@@ -1504,7 +1504,7 @@ async function* processedVersions() {
 
 function* originalVersions() {
   for (const img of state.images) {
-    const match = computeMatch(img);
+    const match = catalog.match(img, 'original', 1, '{seq}');
     if (match.selected && match.matched && !match.blocked) {
       yield { id: match.selected.id, file: img.file };
     }
