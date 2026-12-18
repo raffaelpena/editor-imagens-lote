@@ -24,9 +24,15 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
   }
 
   function updateMode() {
-    byId('classicRules').classList.toggle('hidden', enabled());
+    byId('classicRules').classList.toggle('hidden', source.value !== 'rules');
     byId('catalogOptions').classList.toggle('hidden', !enabled());
     custom.classList.toggle('hidden', pattern.value !== 'custom');
+    if (source.value === 'none') {
+      const scope = byId('exportScope');
+      const onlyMatched = byId('optOnlyMatched');
+      if (scope && scope.value !== 'all') scope.value = 'all';
+      if (onlyMatched) onlyMatched.checked = false;
+    }
     render();
   }
   source.onchange = pattern.onchange = custom.oninput = updateMode;

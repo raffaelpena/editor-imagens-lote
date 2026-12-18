@@ -143,6 +143,7 @@ const el = {
   btnClearList: document.getElementById('btnClearList'),
   optIgnoreExt: document.getElementById('optIgnoreExt'),
   optPartialMatch: document.getElementById('optPartialMatch'),
+  renameSource: document.getElementById('renameSource'),
   exportScope: document.getElementById('exportScope'),
   optOnlyMatched: document.getElementById('optOnlyMatched'),
 
@@ -296,6 +297,10 @@ function getMatchOptions() {
 }
 
 function computeMatch(img) {
+  if (el.renameSource?.value === 'none') {
+    const res = computeMatchWithRules(img, [], getMatchOptions());
+    return { ...res, keepOriginal: true };
+  }
   if (catalog.enabled()) return catalog.match(img, el.outputFormat.value, state.images.indexOf(img) + 1);
   return computeMatchWithRules(img, state.rules, getMatchOptions());
 }
@@ -1161,6 +1166,7 @@ el.exportScope.addEventListener('change', () => {
 
 function includedInExport(match) {
   if (match.blocked) return false;
+  if (el.renameSource?.value === 'none') return true;
   if (el.exportScope.value === 'unmatched') return !match.matched;
   return !(el.exportScope.value === 'matched' || el.optOnlyMatched.checked) || match.matched;
 }
@@ -1229,9 +1235,23 @@ function renderImages() {
 
   const blocked = enriched.filter(item => item.match.blocked).length;
   if (blocked) el.exportSummary.append(' • ' + blocked + ' bloqueada(s) fora do ZIP e CSV.');
-  const noMatch = enriched.filter(({match}) => !match.blocked && !match.matched).length;
+  const noMatch = enriched.filter(({match}) => !match.blocked && !match.matched && !match.keepOriginal).length;
   if (noMatch) el.exportSummary.append(' • ' + noMatch + ' sem correspondência' +
     (includedInExport({matched: false}) ? ' incluída(s) com o nome original ou manual.' : ' fora do ZIP e CSV.'));
+  if (exportableCount === 0 && state.images.length > 0 && el.exportScope.value === 'matched') {
+    const quickBtn = document.createElement('button');
+    quickBtn.type = 'button';
+    quickBtn.className = 'btn btn-secondary btn-xs';
+    quickBtn.style.marginLeft = '8px';
+    quickBtn.textContent = 'Baixar todas sem renomear';
+    quickBtn.addEventListener('click', () => {
+      el.exportScope.value = 'all';
+      el.optOnlyMatched.checked = false;
+      onPersistedFieldChanged();
+      renderImages();
+    });
+    el.exportSummary.append(quickBtn);
+  }
   const filtered = enriched.filter(({ img, match }) => {
     if (state.filter === 'matched' && !match.matched) return false;
     if (state.filter === 'unmatched' && match.matched) return false;
@@ -1262,9 +1282,11 @@ function renderImages() {
       ? `<span class="badge badge-gray">Ignorada</span>`
       : match.manual
         ? `<span class="badge badge-blue">Nome editado</span>`
-        : match.matched
-          ? `<span class="badge badge-green">Encontrada na lista</span>`
-          : `<span class="badge badge-amber">Sem regra (mantém nome)</span>`;
+        : match.keepOriginal
+          ? `<span class="badge badge-green">Mantém nome original</span>`
+          : match.matched
+            ? `<span class="badge badge-green">Encontrada na lista</span>`
+            : `<span class="badge badge-amber">Sem regra (mantém nome)</span>`;
 
     const dimsChanged = dims.outW !== img.width || dims.outH !== img.height;
     const dimsHtml = dimsChanged
