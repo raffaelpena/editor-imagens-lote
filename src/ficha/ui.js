@@ -91,14 +91,15 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             <span class="badge badge-blue" id="fichaTotalBadge">0 itens</span>
           </div>
           <div class="ficha-header-controls">
-            <label class="ficha-limit-control" title="Limite máximo de caracteres para o Nome Curto ERP">
-              <span>Limite Nome ERP:</span>
+            <label class="ficha-limit-control" title="Limite máximo de caracteres para a Descrição de Cupom">
+              <span>Limite Cupom:</span>
               <input type="number" id="fichaErpLimit" min="10" max="80" value="${DEFAULT_ERP_NAME_LIMIT}" />
               <div class="ficha-limit-chips" id="fichaLimitChips">
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="20">20</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="25">25</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="30">30</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="35">35</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="40">40</button>
               </div>
             </label>
           </div>
@@ -356,7 +357,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
               <div class="ficha-field">
                 <div class="field-label">
-                  <span>Nome Curto ERP</span>
+                  <span>Descrição de Cupom</span>
                   <div style="display:flex; align-items:center; gap:6px;">
                     <span class="ficha-char-counter${overLimit ? ' over' : ''}" data-role="erp-counter">${erpLen}/${erpLimit}</span>
                     <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="erpShortName">Copiar</button>
@@ -704,7 +705,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const field = actionEl.dataset.copy;
       const labels = {
         ecommerceName: 'Nome E-commerce',
-        erpShortName: 'Nome Curto ERP',
+        erpShortName: 'Descrição de Cupom',
         category: 'Categoria',
         linearDescription: 'Descrição Linear',
       };

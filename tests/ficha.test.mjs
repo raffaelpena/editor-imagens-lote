@@ -171,10 +171,11 @@ test('parseBatchFichaLines, configurable ERP limit, CSV export and filename form
   assert.equal(buildTargetPhotoFilename(item, 'image/jpeg'), '130240-0.jpg');
   assert.match(buildGoogleImagesUrl(item), /google\.com\/search\?tbm=isch/);
 
-  // CSV com BOM UTF-8 e separador ";"
+  // CSV com BOM UTF-8, separador ";" e cabeçalho "Descrição de Cupom"
   const csv = buildFichaCsv([item]);
   assert.equal(csv.charCodeAt(0), 0xfeff);
   assert.match(csv, /"COD SIG";"GTIN"/);
+  assert.match(csv, /"Descrição de Cupom";"Chars Cupom"/);
   assert.match(csv, /"130240-0";"7891000248010"/);
 });
 
@@ -197,52 +198,87 @@ test('createFichaStorage falls back cleanly to memory and strips session-only fi
   assert.equal(await store.getSetting('erpLimit', 30), 40);
 });
 
-test('formatErpShortName always preserves UNIT weight suffix within 20-char default limit and strips multipack multipliers', () => {
+test('formatErpShortName (Descrição de Cupom) works across all pet categories at 20 and 30 chars preserving sub-lines & unit measures', () => {
   assert.equal(DEFAULT_ERP_NAME_LIMIT, 20);
 
-  const one = formatErpShortName(
-    'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
-    'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
-    20
-  );
-  assert.ok(one.length <= 20, `Expected <=20 chars, got "${one}" (${one.length})`);
-  assert.ok(one.endsWith('2,5KG'), `Expected unit weight 2,5KG preserved, got "${one}"`);
-  assert.doesNotMatch(one, /5X2,5KG|\bFD\b|\bCX\b/i);
+  const cases = [
+    {
+      name: 'ONE PLUS 5X3KG',
+      src: 'Ração Purina One Plus Trato Urinário Saudável Gatos Adultos Castrados Frango e Salmão 3 kg',
+      erp: 'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG',
+      subline: /ONE\s+PLUS/,
+      suffix: '3KG',
+      forbid: /PURINA|5X3KG|\bFD\b|\bCX\b/,
+    },
+    {
+      name: 'ONE CORE 5X2,5KG',
+      src: 'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
+      erp: 'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
+      subline: /ONE\s+CORE/,
+      suffix: '2,5KG',
+      forbid: /PURINA|5X2,5KG|\bFD\b|\bCX\b/,
+    },
+    {
+      name: 'PREMIER NATTU 10,1KG',
+      src: 'PREMIER NATTU WILD CAO AD PQ ABOBORA 10,1KG',
+      erp: 'PREMIER NATTU WILD CAO AD PQ ABOBORA 10,1KG',
+      subline: /(?:PREMIER|PREM)\s+NATTU/,
+      suffix: '10,1KG',
+    },
+    {
+      name: 'PIPICAT BIO MILHO 4KG',
+      src: 'KELCO PIPICAT BIO MILHO GRANULADO SANITARIO 4KG',
+      erp: 'PIPICAT BIO MILHO GRANULADO SANITARIO 4KG',
+      subline: /PIPICAT\s+BIO/,
+      suffix: '4KG',
+      forbid: /KELCO/,
+    },
+    {
+      name: 'SANOL SHAMPOO 500ML',
+      src: 'SANOL SHAMPOO ANTIPULGAS CAES 500ML',
+      erp: 'SANOL SHAMPOO ANTIPULGAS CAES 500ML',
+      subline: /SANOL/,
+      suffix: '500ML',
+    },
+    {
+      name: 'SPECIAL DOG ULTRALIFE 3X3KG',
+      src: 'SPECIAL DOG ULTRALIFE AD RP CARNE 3X3KG',
+      erp: 'SPECIAL DOG ULTRALIFE AD RP CARNE 3X3KG',
+      subline: /SPEC\s+DOG/,
+      suffix: '3KG',
+      forbid: /3X3KG/,
+    },
+    {
+      name: 'FUNNY BUNNY CHINCHILA 700GR',
+      src: 'SUPRA FUNNY BUNNY CHINCHILA 700GR',
+      erp: 'FUNNY BUNNY CHINCHILA 700GR',
+      subline: /FUNNY\s+BUNNY/,
+      suffix: '700G',
+      forbid: /SUPRA/,
+    },
+    {
+      name: 'KANINA PROMO 15KG+3KG',
+      src: 'Ração Purina Kanina Carne e Cereais 15kg + 3kg Grátis',
+      erp: 'KANINA CARNE/CEREAIS 15KG+3KG',
+      subline: /KANINA/,
+      suffix: '15+3KG',
+      forbid: /PURINA/,
+    },
+  ];
 
-  const gato3kg = formatErpShortName(
-    'Ração Purina One Plus Trato Urinário Saudável Gatos Adultos Castrados Frango e Salmão 3 kg',
-    'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG',
-    20
-  );
-  assert.ok(gato3kg.length <= 20, `Got "${gato3kg}" (${gato3kg.length})`);
-  assert.ok(gato3kg.endsWith('3KG'), `Expected unit weight 3KG, got "${gato3kg}"`);
-  assert.doesNotMatch(gato3kg, /5X3KG|\bFD\b|\bCX\b/i);
-
-  const cat = formatErpShortName(
-    'Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg',
-    'CAT CHOW ADULTO PEIXE 10,1KG',
-    20
-  );
-  assert.ok(cat.length <= 20, `Got "${cat}" (${cat.length})`);
-  assert.ok(cat.endsWith('10,1KG'), `Got "${cat}"`);
-
-  const sache = formatErpShortName(
-    'Ração Úmida Friskies Filhotes Peixe Branco ao Molho 85g',
-    'FRISKIES SACHE FILH PEIXE BRANCO/MOLHO 15X85GR',
-    20
-  );
-  assert.ok(sache.length <= 20, `Got "${sache}" (${sache.length})`);
-  assert.ok(sache.endsWith('85G'), `Expected unit weight 85G, got "${sache}"`);
-  assert.doesNotMatch(sache, /15X85G/i);
-
-  // Embalagem promocional unitária (não é fardo) continua preservada
-  const promo = formatErpShortName(
-    'Ração Kanina Carne e Cereais 15kg + 3kg Grátis',
-    'KANINA CARNE/CEREAIS 15KG+3KG',
-    20
-  );
-  assert.ok(promo.length <= 20, `Got "${promo}" (${promo.length})`);
-  assert.ok(promo.endsWith('15KG+3KG'), `Got "${promo}"`);
+  for (const limit of [20, 30]) {
+    for (const c of cases) {
+      const out = formatErpShortName(c.src, c.erp, limit);
+      assert.ok(out.length <= limit, `[${c.name} @${limit}] "${out}" exceeded ${limit} chars (${out.length})`);
+      assert.ok(out.endsWith(c.suffix), `[${c.name} @${limit}] "${out}" must end with "${c.suffix}"`);
+      assert.match(out, c.subline, `[${c.name} @${limit}] "${out}" must preserve sub-line ${c.subline}`);
+      assert.equal(out, out.toUpperCase(), `[${c.name} @${limit}] must be uppercase`);
+      assert.doesNotMatch(out, /[À-ÿ]/, `[${c.name} @${limit}] must have no accents`);
+      if (c.forbid) {
+        assert.doesNotMatch(out, c.forbid, `[${c.name} @${limit}] "${out}" matched forbidden ${c.forbid}`);
+      }
+    }
+  }
 });
 
 test('5X3KG keeps WMS Fardos/Pct while generating unit-only ecommerceName, manufacturer, erpShortName and linearDescription', () => {

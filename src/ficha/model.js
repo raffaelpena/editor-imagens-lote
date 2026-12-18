@@ -72,108 +72,179 @@ function asciiUpper(str) {
 }
 
 /**
- * Extrai o sufixo de peso UNITÁRIO preservado obrigatoriamente no final do Nome Curto ERP.
- * - Multipacks (5X3KG, 5X2,5KG, 10X1KG, 15X85G, 6X2KG) -> retorna SOMENTE o peso unitário (3KG, 2,5KG, 1KG, 85G, 2KG).
- * - Embalagens promocionais unitárias (15KG+3KG) -> mantidas como 15KG+3KG.
- * - Peso simples (10,1KG, 850G) -> mantido como 10,1KG, 850G.
+ * Extrai a medida UNITÁRIA preservada obrigatoriamente no final da Descrição de Cupom.
+ * Suporta KG, G/GR, ML, L/LT, UN/UNIDADES e promoções unitárias (15KG+3KG -> 15+3KG).
+ * Multipacks (5X3KG, 5X2,5KG, 10X1KG, 15X85G, 3X3KG) -> retorna SOMENTE o peso unitário (3KG, 2,5KG, 1KG, 85G).
  */
 export function extractErpWeightSuffix(erpDesc) {
   const s = asciiUpper(erpDesc);
-  const mMulti = s.match(/\b(\d{1,3})\s*[X×]\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L)\b/);
+  const mMulti = s.match(/\b(\d{1,3})\s*[X×]\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L|UN|UND|UNIDADES?)\b/);
   if (mMulti) {
-    const unit = mMulti[3] === 'GR' ? 'G' : mMulti[3];
+    const rawU = mMulti[3];
+    const unit = rawU === 'GR' ? 'G' : rawU === 'LT' ? 'L' : rawU.startsWith('UN') ? 'UN' : rawU;
     return `${mMulti[2].replace('.', ',')}${unit}`;
   }
   const mPromo = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G)?\s*\+\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G)\b/);
   if (mPromo) {
-    const u1 = (mPromo[2] || mPromo[4]) === 'GR' ? 'G' : (mPromo[2] || mPromo[4]);
     const u2 = mPromo[4] === 'GR' ? 'G' : mPromo[4];
-    return `${mPromo[1].replace('.', ',')}${u1}+${mPromo[3].replace('.', ',')}${u2}`;
+    return `${mPromo[1].replace('.', ',')}+${mPromo[3].replace('.', ',')}${u2}`;
   }
-  const mSimple = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L)\b/);
+  const mSimple = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L|UN|UND|UNIDADES?)\b/);
   if (mSimple) {
-    const unit = mSimple[2] === 'GR' ? 'G' : mSimple[2];
+    const rawU = mSimple[2];
+    const unit = rawU === 'GR' ? 'G' : rawU === 'LT' ? 'L' : rawU.startsWith('UN') ? 'UN' : rawU;
     return `${mSimple[1].replace('.', ',')}${unit}`;
   }
   return '';
 }
 
 const ERP_STOPWORDS = new Set([
-  'RACAO', 'RACOES', 'SECA', 'UMIDA', 'UMIDO', 'ALIMENTO', 'COMPLETO', 'PARA',
-  'DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'COM', 'AO', 'A', 'O', 'SABOR',
+  'RACAO', 'RACOES', 'ALIMENTO', 'SECA', 'UMIDA', 'UMIDO', 'COMPLETO', 'BALANCEADO',
+  'PARA', 'COM', 'DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'AO', 'A', 'O', 'SABOR',
   'EMBALAGEM', 'PACOTE', 'FARDO', 'FARDOS', 'FD', 'CAIXA', 'CAIXAS', 'CX', 'DISPLAY', 'DSP',
-  'PORTE', 'PORTES', 'RACAS', 'RACA', 'CORE', 'MICRBM', 'MICROBIOMA', 'EQUILIBRADO', 'EQL',
-  'DEFENSE', 'PLUS', 'FORMULA', 'ESPECIAL', 'PREMIUM', 'SUPER',
+  'SC', 'SACO', 'PORTE', 'PORTES', 'RACAS', 'RACA', 'SAUDAVEL',
+  'GRANULADO', 'SANITARIO', 'SANITARIA', 'HIGIENICA', 'HIGIENICO',
+  'MICROBIOMA', 'MICRBM', 'EQUILIBRADO', 'EQL', 'DEFENSE', 'ESPECIAL', 'PREMIUM', 'SUPER',
 ]);
 
-const ERP_COMPACT_MAP = [
-  [/\bMINIS?\s+E?\s*PEQUENOS?\b/g, 'MNPQ'],
-  [/\bMEDIOS?\s+E?\s*GRANDES?\b/g, 'MDGD'],
-  [/\bTODOS\s+OS\s+TAMANHOS\b/g, 'TDTM'],
+// Remove marca-mãe/fabricante SOMENTE quando houver submarca forte que já identifica o produto
+const REDUNDANT_PARENT_BRANDS = [
+  { parent: /\bNESTLE\b/g, sub: /.*/ },
+  { parent: /\bPURINA\b/g, sub: /\b(ONE|CAT\s+CHOW|DOG\s+CHOW|FRISKIES|PRO\s*PLAN|KANINA|FANCY\s+FEAST|TIDY\s+CATS?|DENTALIFE|BENEFUL)\b/ },
+  { parent: /\bKELCO\b/g, sub: /\b(PIPICAT|KELCAT|KELDOG|PUTZ)\b/ },
+  { parent: /\bADIMAX\b/g, sub: /\b(MAGNUS|FORMULA\s+NATURAL|ORIGENS|TUTANO)\b/ },
+  { parent: /\b(ALISUL|SUPRA)\b/g, sub: /\b(FUNNY\s+BUNNY)\b/ },
+];
+
+const ERP_MILD_ABBREV = [
+  [/\bTRATO\s+URINARIO\b/g, 'URI'],
+  [/\bTRAT\s+URI\b/g, 'URI'],
+  [/\bURINARIO\b/g, 'URI'],
+  [/\bMINIS?\s+PEQUENOS?\b/g, 'PQ'],
+  [/\bMINI\s+PEQUENO\b/g, 'PQ'],
+  [/\bMNPQ\b/g, 'PQ'],
+  [/\bPEQUENOS?\b/g, 'PQ'],
+  [/\bMEDIOS?\s+GRANDES?\b/g, 'RMG'],
+  [/\bMDGD\b/g, 'RMG'],
+  [/\bTODOS\s+TAMANHOS\b/g, 'TDTM'],
   [/\bFILHOTES?\b/g, 'FILH'],
+  [/\bFHT\b/g, 'FILH'],
   [/\bADULTOS?\b/g, 'AD'],
-  [/\bCASTRADOS?\b/g, 'CAST'],
-  [/\bESTERILIZADOS?\b/g, 'CAST'],
+  [/\bCASTRADOS?\b/g, 'CST'],
+  [/\bCAST\b/g, 'CST'],
+  [/\bESTERILIZADOS?\b/g, 'CST'],
+  [/\bSTERILIZED\b/g, 'CST'],
+  [/\bULTRALIFE\b/g, 'ULTRA'],
+  [/\bFORMULA\b/g, 'FORM'],
+  [/\bSPECIAL\b/g, 'SPEC'],
+  [/\bSHAMPOO\b/g, 'SHAMP'],
+  [/\bCONDICIONADOR\b/g, 'COND'],
+  [/\bANTIPULGAS?\b/g, 'ANTIP'],
   [/\bFRANGO\b/g, 'FRG'],
-  [/\bCARNE\b/g, 'CAR'],
   [/\bSALMAO\b/g, 'SLM'],
-  [/\bCORDEIRO\b/g, 'CORD'],
+  [/\bCARNE\b/g, 'CRN'],
+  [/\bPEIXE\b/g, 'PX'],
+  [/\bCORDEIRO\b/g, 'CRD'],
+  [/\bABOBORA\b/g, 'ABOB'],
   [/\bARROZ\b/g, 'ARZ'],
-  [/\bPEIXE\b/g, 'PEX'],
+  [/\bLEITE\b/g, 'LT'],
+  [/\bPRETO\b/g, 'PRT'],
+  [/\bVERMELHO\b/g, 'VERM'],
+  [/\bVERDE\b/g, 'VERD'],
   [/\bSACHE\b/g, 'SCH'],
+  [/\bGATOS?\b/g, 'GT'],
   [/\bCAES\b/g, 'CAO'],
-  [/\bGATOS\b/g, 'GATO'],
+  [/\bCHINCHILA\b/g, 'CHINCH'],
+];
+
+const ERP_TIGHT_ABBREV = [
+  [/\bPREMIER\b/g, 'PREM'],
+  [/\bPASSARO\b/g, 'P'],
+  [/\bULTRA\b/g, 'ULT'],
+  [/\bSHAMP\b/g, 'SH'],
+  [/\bTAPETE\b/g, 'TAP'],
+  [/\bSEMENTES?\b/g, 'SEM'],
+  [/\bGIRASSOL\b/g, 'GIR'],
+  [/\bCHINCH\b/g, 'CHIN'],
+  [/\bMILHO\b/g, 'MIL'],
+  [/\bWILD\b/g, ''],
+  [/\bAD\b/g, ''],
+  [/\bCST\b/g, ''],
+  [/\bGT\b/g, ''],
+  [/\bCAO\b/g, ''],
 ];
 
 /**
- * Gera um Nome Curto para ERP respeitando `maxChars` SEM NUNCA cortar o peso/fardo no final.
- * Preserva obrigatoriamente o sufixo de peso/embalagem (ex.: 5X2,5KG, 10,1KG, 15X85G)
- * e abrevia/encurta apenas o miolo (marca + linha + sabor/porte).
+ * Gera a Descrição de Cupom universal (CAIXA ALTA, sem acentos) respeitando `maxChars`
+ * com prioridade: Marca + Sublinha diferenciadora -> Diferenciador/Sabor -> Medida unitária no final.
+ * Nunca trunca a medida unitária nem corta palavra pela metade quando há tokens válidos.
  */
 export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_ERP_NAME_LIMIT) {
   const limit = Math.max(10, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
   const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
 
-  // Remove tokens de peso/fardo/caixa do miolo para não duplicar nem vazar FD/CX/5X3KG
-  const stripWeights = (txt) =>
+  const stripWeightsAndPunct = (txt) =>
     asciiUpper(txt)
-      .replace(/\b\d{1,3}\s*[X×]\s*\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
+      .replace(/\b\d{1,3}\s*[X×]\s*\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L|UN|UND|UNIDADES?)\b/g, ' ')
       .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G)?\s*\+\s*\d+(?:[.,]\d+)?\s*(KG|GR|G)\b/g, ' ')
-      .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
-      .replace(/\b(FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP)\b/g, ' ')
-      .replace(/[()®™/&,+.-]+/g, ' ')
+      .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L|UN|UND|UNIDADES?)\b/g, ' ')
+      .replace(/\b(FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP|SC)\b/g, ' ')
+      .replace(/[()®™&,+.-]+/g, ' ')
+      .replace(/\//g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
-  let core = stripWeights(sourceText || erpDesc);
-  if (!core) core = stripWeights(erpDesc);
+  // Mescla sublinha do ERP (ex.: CORE, PLUS, NATTU) se não estiver no sourceText
+  let core = stripWeightsAndPunct(sourceText || erpDesc);
+  if (!core) core = stripWeightsAndPunct(erpDesc);
+
+  const erpUpper = stripWeightsAndPunct(erpDesc);
+  if (/\bONE\s+CORE\b/.test(erpUpper) && /\bONE\b/.test(core) && !/\bCORE\b/.test(core)) {
+    core = core.replace(/\bONE\b/, 'ONE CORE');
+  } else if (/\bONE\s+PLUS\b/.test(erpUpper) && /\bONE\b/.test(core) && !/\bPLUS\b/.test(core)) {
+    core = core.replace(/\bONE\b/, 'ONE PLUS');
+  }
+
+  // Remove fabricante/marca-mãe redundante apenas quando submarca forte estiver presente
+  for (const rule of REDUNDANT_PARENT_BRANDS) {
+    if (rule.sub.test(core)) {
+      core = core.replace(rule.parent, ' ');
+    }
+  }
+  core = core.replace(/\s+/g, ' ').trim();
 
   const joinWithWeight = (c) => {
     const cleanCore = c.replace(/\s+/g, ' ').trim();
-    if (!weightSuffix) return cleanCore.slice(0, limit).trim();
-    if (!cleanCore) return weightSuffix.slice(0, limit);
+    if (!weightSuffix) return cleanCore;
+    if (!cleanCore) return weightSuffix;
     return `${cleanCore} ${weightSuffix}`;
   };
 
-  // Se já couber direto (com palavras completas), retorna direto!
+  // Passo 1: remover palavras genéricas (RACAO, ALIMENTO, PARA, SABOR, etc.)
+  core = core
+    .split(' ')
+    .filter((t) => t && !ERP_STOPWORDS.has(t))
+    .join(' ');
+
   let candidate = joinWithWeight(core);
   if (candidate.length <= limit) return candidate;
 
-  // Passo 1: remover palavras de enchimento (RACAO, SECA, PARA, SABOR, etc.)
-  const tokens1 = core.split(' ').filter((t) => t && !ERP_STOPWORDS.has(t));
-  core = tokens1.join(' ');
-  candidate = joinWithWeight(core);
-  if (candidate.length <= limit) return candidate;
-
-  // Passo 2: aplicar abreviações padrão pet no miolo
-  for (const [re, repl] of ERP_COMPACT_MAP) {
-    core = core.replace(re, repl);
+  // Passo 2: abreviações padrão pet (mantendo marca + sublinha + diferenciador + sabor)
+  for (const [re, repl] of ERP_MILD_ABBREV) {
+    core = core.replace(re, repl).replace(/\s+/g, ' ').trim();
     candidate = joinWithWeight(core);
     if (candidate.length <= limit) return candidate;
   }
 
-  // Passo 3: encaixar o máximo de tokens inteiros no orçamento restante (sem cortar o sufixo de peso!)
-  const budget = weightSuffix ? Math.max(4, limit - weightSuffix.length - 1) : limit;
+  // Passo 3: abreviações mais compactas (para limites curtos como 20 chars)
+  for (const [re, repl] of ERP_TIGHT_ABBREV) {
+    core = core.replace(re, repl).replace(/\s+/g, ' ').trim();
+    candidate = joinWithWeight(core);
+    if (candidate.length <= limit) return candidate;
+  }
+
+  // Passo 4: encaixar o máximo de tokens inteiros sem cortar palavra pela metade e preservando o sufixo unitário
+  const budget = weightSuffix ? Math.max(3, limit - weightSuffix.length - 1) : limit;
   const words = core.split(' ').filter(Boolean);
   const picked = [];
   for (const w of words) {
@@ -182,7 +253,7 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
       picked.push(w);
     }
   }
-  const finalCore = picked.length ? picked.join(' ') : core.slice(0, budget).trim();
+  const finalCore = picked.length ? picked.join(' ') : words[0]?.slice(0, budget) || '';
   return joinWithWeight(finalCore).slice(0, limit).trim();
 }
 
@@ -406,8 +477,8 @@ export function buildFichaCsv(items) {
     'Descrição ERP Original',
     'Nome Padrão E-commerce',
     'Nome Fabricante',
-    'Nome Curto ERP',
-    'Chars ERP',
+    'Descrição de Cupom',
+    'Chars Cupom',
     'Categoria',
     'Descrição Linear',
     'Regra WMS',

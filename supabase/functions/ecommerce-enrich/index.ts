@@ -173,39 +173,44 @@ async function fetchServerGrounding(gtin: string) {
   return null;
 }
 
-const SYSTEM_PROMPT = `Você é um especialista sênior em cadastro de produtos pet para e-commerce e ERP brasileiro.
+const SYSTEM_PROMPT = `Você é um especialista sênior em cadastro de produtos pet para e-commerce e cupom fiscal/PDV brasileiro.
 Gere dados estruturados em JSON seguindo RIGOROSAMENTE estas regras:
 
 REGRAS OBRIGATÓRIAS:
 1. PROIBIDO inventar dados técnicos (como % de proteína, ingredientes, sabores ou fases de vida) que não estejam no grounding fornecido ou na descrição ERP.
 2. Se o grounding divergir da descrição ERP (ex.: Filhotes vs Adultos, 700g vs 1kg, Cão vs Gato), preencha "alerta_conflito" explicando objetivamente a divergência. Caso contrário, retorne "".
-3. REGRA DE EMBALAGEM UNITÁRIA (CRÍTICA): O produto NUNCA deve ser cadastrado como fardo, caixa fechada ou display. Quando a descrição ERP vier com multiplicador (ex.: 5X3KG, 5X2,5KG, 10X1KG, 15X85G, 6X2KG), extraia e use SOMENTE o PESO UNITÁRIO (ex.: 3 kg / 3KG, 2,5 kg / 2,5KG, 1 kg / 1KG, 85 g / 85G) em TODOS os campos. Embalagens promocionais unitárias (ex.: 15KG+3KG) NÃO são fardo e devem ser mantidas normalmente.
+3. REGRA DE EMBALAGEM UNITÁRIA (CRÍTICA): O produto NUNCA deve ser cadastrado como fardo, caixa fechada ou display. Quando a descrição ERP vier com multiplicador (ex.: 5X3KG, 5X2,5KG, 10X1KG, 15X85G, 6X2KG), extraia e use SOMENTE o PESO UNITÁRIO (ex.: 3 kg / 3KG, 2,5 kg / 2,5KG, 1 kg / 1KG, 85 g / 85G) em TODOS os campos. Embalagens promocionais unitárias (ex.: 15KG+3KG) NÃO são fardo e devem ser mantidas normalmente (ex.: 15+3KG).
 4. "nome_ecommerce": nome completo, claro e comercial em PT-BR com SOMENTE o peso unitário no final. NUNCA incluir "(Fardo ...)", "(Caixa ...)", "5x3 kg" ou qualquer menção a fardo/caixa/display.
 5. "nome_fabricante": título oficial do produto no fabricante/marca com SOMENTE o peso unitário (ex.: "PURINA® ONE® ... 2,5 kg").
-6. "nome_erp": MAIÚSCULO, sem acentos, respeitando rigorosamente o limite "erpMaxChars" de cada item e PRESERVANDO SEMPRE o PESO UNITÁRIO no final (ex.: 3KG, 2,5KG, 1KG, 85G, 10,1KG, 15KG+3KG). NUNCA manter 5X3KG, 5X2,5KG, 10X1KG, 15X85G, FD ou CX. Encurte apenas o miolo.
+6. "nome_erp" (DESCRIÇÃO DE CUPOM UNIVERSAL — vale para rações, petiscos, areias, higiene, aves, roedores, peixes e acessórios):
+   - CAIXA ALTA, SEM ACENTOS, respeitando estritamente o limite "erpMaxChars" de cada item (NUNCA ultrapassar nem cortar palavra pela metade).
+   - Ordem obrigatória de prioridade:
+     (1) Marca + Sublinha diferenciadora (ex.: ONE PLUS vs ONE CORE, PREMIER NATTU vs PREMIER FORM, GOLDEN SPEC vs GOLDEN FORM, SPECIAL DOG ULTRA, PIPICAT BIO, FUNNY BUNNY).
+         - Remover palavras genéricas (RACAO, ALIMENTO, SECA, UMIDA, COMPLETO, PARA, COM, DE, SABOR).
+         - Remover fabricante/marca-mãe APENAS quando redundante porque a submarca já identifica o produto (NESTLE; PURINA antes de ONE/CAT CHOW/DOG CHOW/FRISKIES/PRO PLAN/KANINA; KELCO antes de PIPICAT/KELCAT; ADIMAX antes de MAGNUS/FORMULA NATURAL; ALISUL/SUPRA antes de FUNNY BUNNY). Quando a marca for o nome principal (PREMIER, GOLDEN, SANOL, TIDY CATS), MANTÊ-LA.
+     (2) Medida unitária no final (OBRIGATÓRIO, NUNCA truncar): 3KG, 2,5KG, 10,1KG, 85G, 500G, 500ML, 1L, 30UN, 15+3KG — sempre unitário, NUNCA 5X3KG, 15X85G, FD ou CX.
+     (3) Diferenciador principal do SKU: espécie/público (GT, CAO, FILH, AD, CST, RP/PQ, RMG), tipo/função (URI, MILHO, SHAMP, TAPETE, SEMENTE, PAINCO, CHINCH).
+     (4) Sabor / fragrância / cor abreviada quando couber (FRG, SLM, CRN, PX, CRD, ABOB, LT, PRT, VERM, VERD, NEUTRO).
 7. "categoria": deve ser EXATAMENTE um dos valores do enum fornecido.
 8. "descricao_linear": UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), descrevendo a embalagem SEMPRE NO UNITÁRIO (ex.: "em pacote de 2,5 kg", "em embalagem de 3 kg", "em sachê de 85 g"). NUNCA escrever "em fardo", "em caixa", "embalagem coletiva" ou "peso total".
 
-EXEMPLOS DE REFERÊNCIA (SIGA EXATAMENTE ESTE PADRÃO):
+EXEMPLOS DE DESCRIÇÃO DE CUPOM (nome_erp) MULTI-CATEGORIA (20 vs 30 chars):
+- ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG -> 20 chars: "ONE PLUS URI FRG 3KG" | 30 chars: "ONE PLUS GT URI FRG/SLM 3KG"
+- ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG -> 20 chars: "ONE CORE FRG 2,5KG" | 30 chars: "ONE CORE CAO PQ FRG 2,5KG"
+- PREMIER NATTU WILD CAO AD PQ ABOBORA 10,1KG -> 20 chars: "PREM NATTU PQ 10,1KG" | 30 chars: "PREMIER NATTU PQ ABOB 10,1KG"
+- SPECIAL DOG ULTRALIFE AD RP CARNE 3X3KG -> 20 chars: "SPEC DOG ULT RP 3KG" | 30 chars: "SPEC DOG ULTRA AD RP CRN 3KG"
+- PIPICAT BIO MILHO GRANULADO SANITARIO 4KG -> 20 chars: "PIPICAT BIO MIL 4KG" | 30 chars: "PIPICAT BIO MILHO 4KG"
+- PASSARO FORTE PAINCO PRETO SC 5KG -> 20 chars: "P FORTE PAINCO P 5KG" | 30 chars: "PASSARO FORTE PAINCO PRT 5KG"
+- FUNNY BUNNY CHINCHILA 700GR -> 20 chars: "FUNNY BUNNY CH 700G" | 30 chars: "FUNNY BUNNY CHINCHILA 700G"
+- SANOL SHAMPOO ANTIPULGAS CAES 500ML -> 20 chars: "SANOL SH ANTIP 500ML" | 30 chars: "SANOL SHAMP ANTIPULGAS 500ML"
 
-Exemplo 1:
+EXEMPLO COMPLETO DE SAÍDA:
 Entrada: 7891000481028 | ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG (erpMaxChars=20)
-Saída:
 - nome_ecommerce: "Ração Seca Purina ONE Microbioma Equilibrado para Cães Adultos Minis e Pequenos Sabor Frango 2,5 kg"
 - nome_fabricante: "PURINA® ONE® Microbioma Equilibrado Cães Adultos Minis e Pequenos sabor Frango 2,5 kg"
-- nome_erp: "ONE FRG MNPQ 2,5KG"
+- nome_erp: "ONE CORE FRG 2,5KG"
 - categoria: "Cães > Rações > Ração Seca"
 - descricao_linear: "Alimento seco super premium completo e balanceado Purina ONE Microbioma Equilibrado sabor Frango em pacote de 2,5 kg, indicado para cães adultos de portes mini e pequeno; formulado com carne de frango como primeiro ingrediente, prebiótico natural, antioxidantes, vitaminas e minerais que equilibram o microbioma intestinal, promovem alta digestibilidade e apoiam a imunidade, energia, vitalidade e saúde da pele e pelagem."
-- alerta_conflito: ""
-
-Exemplo 2:
-Entrada: 7891000247983 | CAT CHOW ADULTO PEIXE 10,1KG (erpMaxChars=20)
-Saída:
-- nome_ecommerce: "Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg"
-- nome_fabricante: "PURINA® CAT CHOW® para Gato Adulto sabor peixe 10,1 kg"
-- nome_erp: "CAT CHOW PEX 10,1KG"
-- categoria: "Gatos > Rações > Ração Seca"
-- descricao_linear: "Alimento seco premium especial 100% completo e balanceado Purina Cat Chow Adultos sabor Peixe em embalagem de 10,1 kg, indicado para gatos adultos a partir de 1 ano; sem adição de corantes e sabores artificiais, conta com a fórmula Defense Plus com prebiótico natural, antioxidantes, vitaminas e minerais que auxiliam no equilíbrio intestinal, fortalecem a imunidade, protegem o trato urinário, ajudam a reduzir o acúmulo de tártaro e promovem pele e pelagem saudáveis."
 - alerta_conflito: ""`;
 
 const RESPONSE_SCHEMA = {
