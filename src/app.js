@@ -380,8 +380,8 @@ function applySnapshotToEditor(snapshot) {
     el.optTransparentBg.checked = rc.transparentBg ?? false;
     el.padMargin.value = String(rc.padMargin ?? 0);
     el.padMarginValue.textContent = `${el.padMargin.value}%`;
-    el.optAutoTrim.checked = rc.autoTrim ?? false;
-    el.optStripSideBanner.checked = rc.stripSideBanner ?? false;
+    el.optAutoTrim.checked = rc.autoTrim ?? true;
+    el.optStripSideBanner.checked = rc.stripSideBanner ?? true;
     el.optNoUpscale.checked = rc.noUpscale ?? false;
     el.outputFormat.value = rc.format || 'original';
     el.outputQuality.value = String(rc.quality ?? 92);
@@ -1131,6 +1131,14 @@ el.presetContainer.addEventListener('click', (e) => {
     el.targetHeight.value = chip.dataset.h;
   }
   el.optEnableResize.checked = true;
+  el.bgColor.value = '#ffffff';
+  el.optTransparentBg.checked = false;
+  el.optAutoTrim.checked = true;
+  el.optStripSideBanner.checked = true;
+  if (mode === 'pad' && (parseInt(el.padMargin.value, 10) || 0) === 0) {
+    el.padMargin.value = '6';
+    el.padMarginValue.textContent = '6%';
+  }
   updateResizeControlsVisibility();
 });
 

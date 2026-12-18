@@ -52,6 +52,36 @@ test('Example 1: detectContentBounds trims excess white margins and drops tiny d
   assert.equal(bounds.sh, 210);
 });
 
+test('Off-center product (like 130593-0.jpg) with faint JPEG specks on left is trimmed and centered', () => {
+  const w = 400;
+  const h = 500;
+  const rgba = createRgbaCanvas(w, h);
+
+  // Faint JPEG compression specks on the far left (RGB 237,237,237)
+  fillRect(rgba, w, h, 0, 200, 3, 3, [237, 237, 237, 255]);
+  fillRect(rgba, w, h, 20, 350, 2, 2, [235, 235, 235, 255]);
+
+  // Product bag pushed far to the right (x=180..380)
+  fillRect(rgba, w, h, 180, 40, 200, 420, [245, 200, 30, 255]);
+
+  const bounds = detectContentBounds(rgba, w, h, { stripSideBanner: true });
+  assert.equal(bounds.trimmed, true);
+  assert.equal(bounds.sx, 180);
+  assert.equal(bounds.sw, 200);
+
+  const dims = computeTargetDimensions(bounds.sw, bounds.sh, {
+    enabled: true,
+    mode: 'pad',
+    width: 800,
+    height: 800,
+    padMargin: 6,
+    noUpscale: false,
+  });
+  assert.equal(dims.outW, 800);
+  assert.equal(dims.outH, 800);
+  assert.equal(dims.drawX, Math.round((800 - dims.drawW) / 2));
+});
+
 test('Example 2: trimmed tall pouch pads cleanly into 1000x1000 white e-commerce square with 6% margin', () => {
   const w = 300;
   const h = 420;

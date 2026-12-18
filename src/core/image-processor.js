@@ -54,7 +54,12 @@ export function detectContentBounds(rgba, width, height, options = {}) {
     const r = rgba[idx];
     const g = rgba[idx + 1];
     const b = rgba[idx + 2];
-    return !(r >= whiteThreshold && g >= whiteThreshold && b >= whiteThreshold);
+    if (r >= whiteThreshold && g >= whiteThreshold && b >= whiteThreshold) return false;
+    // Also treat very faint near-white neutral JPEG compression artifacts (e.g. RGB 233..241) as white background
+    const minC = Math.min(r, g, b);
+    const maxC = Math.max(r, g, b);
+    if (minC >= 232 && maxC - minC <= 12) return false;
+    return true;
   };
 
   // 1. Horizontal (column) projection to optionally strip disconnected left/right side banners
@@ -182,16 +187,21 @@ export function detectContentBounds(rgba, width, height, options = {}) {
   let top = useRowSegs[0].start;
   let bottom = useRowSegs[useRowSegs.length - 1].end;
 
-  // 3. Tighten left/right strictly within [top..bottom]
+  // 3. Tighten left/right strictly within [top..bottom] ignoring single stray compression specks
+  const tightMinColPx = Math.max(2, Math.round((bottom - top + 1) * 0.012));
   let tightLeft = right;
   let tightRight = left;
-  for (let y = top; y <= bottom; y++) {
-    const rowOff = y * width * 4;
-    for (let x = left; x <= right; x++) {
-      if (isContent(rowOff + x * 4)) {
-        if (x < tightLeft) tightLeft = x;
-        if (x > tightRight) tightRight = x;
+  for (let x = left; x <= right; x++) {
+    let colHits = 0;
+    for (let y = top; y <= bottom; y++) {
+      if (isContent((y * width + x) * 4)) {
+        colHits++;
+        if (colHits >= tightMinColPx) break;
       }
+    }
+    if (colHits >= tightMinColPx) {
+      if (x < tightLeft) tightLeft = x;
+      if (x > tightRight) tightRight = x;
     }
   }
   if (tightLeft <= tightRight) {
@@ -344,7 +354,8 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
 
   const ctx = canvas.getContext('2d');
   const mime = resolveMimeType(imgObj.file, cfg.format);
-  const needsOpaqueBg = mime === 'image/jpeg' || (cfg.enabled && cfg.mode === 'pad' && !cfg.transparentBg);
+  // Apply white/opaque background across ALL resize modes unless transparentBg is explicitly checked
+  const needsOpaqueBg = mime === 'image/jpeg' || (cfg.enabled && !cfg.transparentBg);
 
   if (needsOpaqueBg) {
     ctx.fillStyle = cfg.bgColor || '#ffffff';
