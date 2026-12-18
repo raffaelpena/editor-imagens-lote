@@ -72,15 +72,17 @@ function asciiUpper(str) {
 }
 
 /**
- * Extrai o sufixo de peso/fardo preservado obrigatoriamente no final do Nome Curto ERP
- * (ex.: "5X2,5KG", "10X1KG", "15X85G", "15KG+3KG", "10,1KG", "850G").
+ * Extrai o sufixo de peso UNITÁRIO preservado obrigatoriamente no final do Nome Curto ERP.
+ * - Multipacks (5X3KG, 5X2,5KG, 10X1KG, 15X85G, 6X2KG) -> retorna SOMENTE o peso unitário (3KG, 2,5KG, 1KG, 85G, 2KG).
+ * - Embalagens promocionais unitárias (15KG+3KG) -> mantidas como 15KG+3KG.
+ * - Peso simples (10,1KG, 850G) -> mantido como 10,1KG, 850G.
  */
 export function extractErpWeightSuffix(erpDesc) {
   const s = asciiUpper(erpDesc);
   const mMulti = s.match(/\b(\d{1,3})\s*[X×]\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L)\b/);
   if (mMulti) {
     const unit = mMulti[3] === 'GR' ? 'G' : mMulti[3];
-    return `${mMulti[1]}X${mMulti[2].replace('.', ',')}${unit}`;
+    return `${mMulti[2].replace('.', ',')}${unit}`;
   }
   const mPromo = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G)?\s*\+\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G)\b/);
   if (mPromo) {
@@ -99,8 +101,8 @@ export function extractErpWeightSuffix(erpDesc) {
 const ERP_STOPWORDS = new Set([
   'RACAO', 'RACOES', 'SECA', 'UMIDA', 'UMIDO', 'ALIMENTO', 'COMPLETO', 'PARA',
   'DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'COM', 'AO', 'A', 'O', 'SABOR',
-  'EMBALAGEM', 'PACOTE', 'FARDO', 'CAIXA', 'DISPLAY', 'PORTE', 'PORTES',
-  'RACAS', 'RACA', 'CORE', 'MICRBM', 'MICROBIOMA', 'EQUILIBRADO', 'EQL',
+  'EMBALAGEM', 'PACOTE', 'FARDO', 'FARDOS', 'FD', 'CAIXA', 'CAIXAS', 'CX', 'DISPLAY', 'DSP',
+  'PORTE', 'PORTES', 'RACAS', 'RACA', 'CORE', 'MICRBM', 'MICROBIOMA', 'EQUILIBRADO', 'EQL',
   'DEFENSE', 'PLUS', 'FORMULA', 'ESPECIAL', 'PREMIUM', 'SUPER',
 ]);
 
@@ -132,12 +134,13 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
   const limit = Math.max(12, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
   const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
 
-  // Remove tokens de peso/fardo do miolo para não duplicar
+  // Remove tokens de peso/fardo/caixa do miolo para não duplicar nem vazar FD/CX/5X3KG
   const stripWeights = (txt) =>
     asciiUpper(txt)
       .replace(/\b\d{1,3}\s*[X×]\s*\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
       .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G)?\s*\+\s*\d+(?:[.,]\d+)?\s*(KG|GR|G)\b/g, ' ')
       .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
+      .replace(/\b(FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP)\b/g, ' ')
       .replace(/[()®™/&,+.-]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -184,36 +187,43 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
 }
 
 /**
- * Formata o Nome Padrão E-commerce a partir do título oficial (grounding) + fardo/caixa do ERP.
+ * Remove qualquer menção a fardo/caixa/multiplicador NxPeso de um título, mantendo somente o peso unitário.
+ */
+export function stripPackFromTitle(title) {
+  return cleanText(title)
+    .replace(/\s*\((?:fardo|caixa|display|pct|pacote\s+com)[^)]*\)/gi, '')
+    .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
+      const u = unit.toLowerCase() === 'gr' ? 'g' : unit.toLowerCase();
+      return `${val.replace('.', ',')} ${u}`;
+    })
+    .replace(/\b(?:fardo|caixa|display|fd|cx)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Formata o Nome Padrão E-commerce sempre no PESO UNITÁRIO (nunca inclui Fardo/Caixa/NxPeso).
  */
 export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
-  const base = cleanText(officialTitle);
-  if (!base) return titleCasePt(expandCommonAbbreviations(erpDesc));
-  const w = parseWeightInfo(erpDesc);
-  if (w.isMultipack && !/\((fardo|caixa|display)/i.test(base)) {
-    const isSmallPack = w.unitGrams <= 150 || /sache|pate|lata|petisco/i.test(erpDesc);
-    const packLabel = isSmallPack ? 'Caixa' : 'Fardo';
-    const unitFmt = w.unitLabel.replace(/(kg|g)$/i, ' $1');
-    return `${base} (${packLabel} ${w.packCount}x${unitFmt})`;
-  }
-  return base;
+  const base = stripPackFromTitle(officialTitle);
+  if (base) return base;
+  return titleCasePt(stripPackFromTitle(expandCommonAbbreviations(erpDesc)));
 }
 
 /**
  * Monta uma descrição linear corrida (1 único parágrafo, sem bullets, sem "Categoria: ...")
- * usando os metadados reais de grounding quando disponíveis.
+ * sempre no PESO UNITÁRIO (nunca menciona fardo, caixa, embalagem coletiva ou peso total).
  */
 export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, grounding = null) {
   const w = parseWeightInfo(erpDesc);
-  const cleanName = cleanText(ecommerceName);
+  const cleanName = stripPackFromTitle(ecommerceName);
   const parts = [];
 
   if (cleanName) {
-    const weightPhrase = w.hasWeight
-      ? w.isMultipack
-        ? `em embalagem coletiva com ${w.packCount} unidades de ${w.unitLabel} (peso total ${w.totalLabel})`
-        : `em embalagem de ${w.unitLabel}`
-      : '';
+    const unitFormatted = w.unitLabel ? w.unitLabel.replace(/(kg|g)$/i, ' $1') : '';
+    const isSache = /\b(sache|sachê)\b/i.test(`${cleanName} ${erpDesc}`);
+    const containerWord = isSache ? 'sachê' : 'embalagem';
+    const weightPhrase = w.hasWeight && unitFormatted ? `em ${containerWord} de ${unitFormatted}` : '';
     parts.push(`${cleanName}${weightPhrase ? ` ${weightPhrase}` : ''}.`);
   }
 
@@ -243,13 +253,10 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
 
 export function generateInitialFields(erpDescription, manufacturerHint = '', erpLimit = DEFAULT_ERP_NAME_LIMIT, grounding = null) {
   const raw = cleanText(erpDescription);
-  const officialTitle = cleanText(grounding?.officialTitle || '');
+  const officialTitle = stripPackFromTitle(grounding?.officialTitle || '');
   const brand = cleanText(grounding?.brand || '') || cleanText(manufacturerHint) || detectManufacturer(raw);
 
-  const ecommerceName = officialTitle
-    ? buildEcommerceNameFromGrounding(officialTitle, raw)
-    : titleCasePt(expandCommonAbbreviations(raw));
-
+  const ecommerceName = buildEcommerceNameFromGrounding(officialTitle, raw);
   const manufacturer = officialTitle || brand;
   const category = suggestCategory(`${officialTitle} ${raw}`);
   const wms = classifyWmsRule(raw, brand);

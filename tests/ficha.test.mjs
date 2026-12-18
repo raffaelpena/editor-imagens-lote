@@ -197,14 +197,24 @@ test('createFichaStorage falls back cleanly to memory and strips session-only fi
   assert.equal(await store.getSetting('erpLimit', 30), 40);
 });
 
-test('formatErpShortName always preserves weight/multipack suffix within maxChars limit', () => {
+test('formatErpShortName always preserves UNIT weight suffix within maxChars and strips multipack multipliers', () => {
   const one = formatErpShortName(
     'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
     'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
     30
   );
   assert.ok(one.length <= 30, `Expected <=30 chars, got "${one}" (${one.length})`);
-  assert.ok(one.endsWith('5X2,5KG'), `Expected weight suffix 5X2,5KG preserved, got "${one}"`);
+  assert.ok(one.endsWith('2,5KG'), `Expected unit weight 2,5KG preserved, got "${one}"`);
+  assert.doesNotMatch(one, /5X2,5KG|\bFD\b|\bCX\b/i);
+
+  const gato3kg = formatErpShortName(
+    'Ração Purina One Plus Trato Urinário Saudável Gatos Adultos Castrados Frango e Salmão 3 kg',
+    'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG',
+    30
+  );
+  assert.ok(gato3kg.length <= 30, `Got "${gato3kg}" (${gato3kg.length})`);
+  assert.ok(gato3kg.endsWith('3KG'), `Expected unit weight 3KG, got "${gato3kg}"`);
+  assert.doesNotMatch(gato3kg, /5X3KG|\bFD\b|\bCX\b/i);
 
   const cat = formatErpShortName(
     'Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg',
@@ -220,8 +230,10 @@ test('formatErpShortName always preserves weight/multipack suffix within maxChar
     30
   );
   assert.ok(sache.length <= 30);
-  assert.ok(sache.endsWith('15X85G'), `Got "${sache}"`);
+  assert.ok(sache.endsWith('85G'), `Expected unit weight 85G, got "${sache}"`);
+  assert.doesNotMatch(sache, /15X85G/i);
 
+  // Embalagem promocional unitária (não é fardo) continua preservada
   const promo = formatErpShortName(
     'Ração Kanina Carne e Cereais 15kg + 3kg Grátis',
     'KANINA CARNE/CEREAIS 15KG+3KG',
@@ -231,36 +243,44 @@ test('formatErpShortName always preserves weight/multipack suffix within maxChar
   assert.ok(promo.endsWith('15KG+3KG'), `Got "${promo}"`);
 });
 
-test('grounding upgrades ecommerceName with Fardo/Caixa and applyFieldsToItem respects lockedFields', () => {
+test('5X3KG keeps WMS Fardos/Pct while generating unit-only ecommerceName, manufacturer, erpShortName and linearDescription', () => {
   const grounding = {
-    officialTitle: 'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
+    officialTitle: 'Ração Seca Purina One Plus Trato Urinário Saudável para Gatos Adultos Castrados Frango e Salmão 3 kg',
     brand: 'Purina',
-    description: 'Alimento completo com carne de frango como primeiro ingrediente e prebiótico natural. Promove saúde intestinal e alta digestibilidade.',
-    attributes: { Porte: 'Mini e Pequeno', Idade: 'Adulto' },
+    description: 'Alimento completo com frango como primeiro ingrediente e equilíbrio de minerais para a saúde do trato urinário.',
+    attributes: { Idade: 'Adulto', Indicação: 'Gatos Castrados' },
   };
 
   const ecomName = buildEcommerceNameFromGrounding(
     grounding.officialTitle,
-    'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG'
+    'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG'
   );
-  assert.match(ecomName, /\(Fardo 5x2,5 kg\)$/);
+  assert.doesNotMatch(ecomName, /fardo|caixa|display|5x3/i);
+  assert.match(ecomName, /3 kg$/i);
 
   const item = createFichaItem({
-    codSig: '130568-9',
-    gtin: '7891000481028',
-    erpDescription: 'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
+    codSig: '130702-9',
+    gtin: '7891000481523',
+    erpDescription: 'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG',
   });
-  item.ecommerceName = 'Meu Nome Editado Manualmente';
-  item.lockedFields = { ecommerceName: true };
-
   const upgraded = generateInitialFields(item.erpDescription, item.manufacturer, 30, grounding);
   applyFieldsToItem(item, upgraded, 30, { respectLocks: true });
 
-  assert.equal(item.ecommerceName, 'Meu Nome Editado Manualmente', 'locked field must not be overwritten');
-  assert.equal(item.manufacturer, grounding.officialTitle);
-  assert.ok(item.erpShortName.endsWith('5X2,5KG'));
-  assert.match(item.linearDescription, /carne de frango/i);
+  // WMS continua Fardos/Pct pela linha de entrada 5X3KG
   assert.equal(item.wmsRule, 'Fardos/Pct');
+  // Todos os campos gerados trazem somente peso unitário, sem fardo/caixa/peso total
+  assert.doesNotMatch(item.ecommerceName, /fardo|caixa|5x3/i);
+  assert.doesNotMatch(item.manufacturer, /fardo|caixa|5x3/i);
+  assert.ok(item.erpShortName.endsWith('3KG'), `Got "${item.erpShortName}"`);
+  assert.doesNotMatch(item.erpShortName, /5X3KG|\bFD\b|\bCX\b/i);
+  assert.doesNotMatch(item.linearDescription, /fardo|caixa|embalagem coletiva|peso total|5x3/i);
+  assert.match(item.linearDescription, /3 kg/i);
+
+  // Campos travados manualmente continuam protegidos
+  item.ecommerceName = 'Meu Nome Editado Manualmente';
+  item.lockedFields = { ecommerceName: true };
+  applyFieldsToItem(item, upgraded, 30, { respectLocks: true });
+  assert.equal(item.ecommerceName, 'Meu Nome Editado Manualmente');
 });
 
 test('validateProxyImageUrl enforces strict anti-SSRF rules and allowlist', () => {

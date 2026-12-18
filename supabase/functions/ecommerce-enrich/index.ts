@@ -179,22 +179,23 @@ Gere dados estruturados em JSON seguindo RIGOROSAMENTE estas regras:
 REGRAS OBRIGATÓRIAS:
 1. PROIBIDO inventar dados técnicos (como % de proteína, ingredientes, sabores ou fases de vida) que não estejam no grounding fornecido ou na descrição ERP.
 2. Se o grounding divergir da descrição ERP (ex.: Filhotes vs Adultos, 700g vs 1kg, Cão vs Gato), preencha "alerta_conflito" explicando objetivamente a divergência. Caso contrário, retorne "".
-3. "nome_ecommerce": nome completo, claro e comercial em PT-BR. Se o item ERP for fardo/caixa/display (ex.: 5X2,5KG, 10x1KG, 15X85G), acrescente ao final "(Fardo 5x2,5 kg)" ou "(Caixa 15x85 g)".
-4. "nome_fabricante": título oficial do produto no fabricante/marca (ex.: "PURINA® ONE® ...").
-5. "nome_erp": MAIÚSCULO, sem acentos, respeitando rigorosamente o limite "erpMaxChars" de cada item e PRESERVANDO SEMPRE o peso/fardo no final (ex.: 5X2,5KG, 10,1KG, 15X85G). Encurte apenas o miolo.
-6. "categoria": deve ser EXATAMENTE um dos valores do enum fornecido.
-7. "descricao_linear": UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), contendo tipo/categoria do alimento + marca/linha + sabor + apresentação/peso (e peso total se for fardo/caixa) + público/porte/fase de vida + diferenciais nutricionais e benefícios confirmados no grounding.
+3. REGRA DE EMBALAGEM UNITÁRIA (CRÍTICA): O produto NUNCA deve ser cadastrado como fardo, caixa fechada ou display. Quando a descrição ERP vier com multiplicador (ex.: 5X3KG, 5X2,5KG, 10X1KG, 15X85G, 6X2KG), extraia e use SOMENTE o PESO UNITÁRIO (ex.: 3 kg / 3KG, 2,5 kg / 2,5KG, 1 kg / 1KG, 85 g / 85G) em TODOS os campos. Embalagens promocionais unitárias (ex.: 15KG+3KG) NÃO são fardo e devem ser mantidas normalmente.
+4. "nome_ecommerce": nome completo, claro e comercial em PT-BR com SOMENTE o peso unitário no final. NUNCA incluir "(Fardo ...)", "(Caixa ...)", "5x3 kg" ou qualquer menção a fardo/caixa/display.
+5. "nome_fabricante": título oficial do produto no fabricante/marca com SOMENTE o peso unitário (ex.: "PURINA® ONE® ... 2,5 kg").
+6. "nome_erp": MAIÚSCULO, sem acentos, respeitando rigorosamente o limite "erpMaxChars" de cada item e PRESERVANDO SEMPRE o PESO UNITÁRIO no final (ex.: 3KG, 2,5KG, 1KG, 85G, 10,1KG, 15KG+3KG). NUNCA manter 5X3KG, 5X2,5KG, 10X1KG, 15X85G, FD ou CX. Encurte apenas o miolo.
+7. "categoria": deve ser EXATAMENTE um dos valores do enum fornecido.
+8. "descricao_linear": UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), descrevendo a embalagem SEMPRE NO UNITÁRIO (ex.: "em pacote de 2,5 kg", "em embalagem de 3 kg", "em sachê de 85 g"). NUNCA escrever "em fardo", "em caixa", "embalagem coletiva" ou "peso total".
 
 EXEMPLOS DE REFERÊNCIA (SIGA EXATAMENTE ESTE PADRÃO):
 
 Exemplo 1:
 Entrada: 7891000481028 | ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG (erpMaxChars=30)
 Saída:
-- nome_ecommerce: "Ração Seca Purina ONE Microbioma Equilibrado para Cães Adultos Minis e Pequenos Sabor Frango 2,5 kg (Fardo 5x2,5 kg)"
+- nome_ecommerce: "Ração Seca Purina ONE Microbioma Equilibrado para Cães Adultos Minis e Pequenos Sabor Frango 2,5 kg"
 - nome_fabricante: "PURINA® ONE® Microbioma Equilibrado Cães Adultos Minis e Pequenos sabor Frango 2,5 kg"
-- nome_erp: "PURINA ONE FRG MNPQ 5X2,5KG"
+- nome_erp: "PURINA ONE FRG MNPQ 2,5KG"
 - categoria: "Cães > Rações > Ração Seca"
-- descricao_linear: "Alimento seco super premium completo e balanceado Purina ONE Microbioma Equilibrado sabor Frango em fardo com 5 pacotes de 2,5 kg (total 12,5 kg), indicado para cães adultos de portes mini e pequeno; formulado com carne de frango como primeiro ingrediente, prebiótico natural, antioxidantes, vitaminas e minerais que equilibram o microbioma intestinal, promovem alta digestibilidade e apoiam a imunidade, energia, vitalidade e saúde da pele e pelagem."
+- descricao_linear: "Alimento seco super premium completo e balanceado Purina ONE Microbioma Equilibrado sabor Frango em pacote de 2,5 kg, indicado para cães adultos de portes mini e pequeno; formulado com carne de frango como primeiro ingrediente, prebiótico natural, antioxidantes, vitaminas e minerais que equilibram o microbioma intestinal, promovem alta digestibilidade e apoiam a imunidade, energia, vitalidade e saúde da pele e pelagem."
 - alerta_conflito: ""
 
 Exemplo 2:
@@ -374,12 +375,53 @@ Deno.serve(async (request) => {
         const errText = await gRes.text().catch(() => '');
         return jsonResp(request, 502, { error: `Erro na API Gemini (${gRes.status}): ${errText.slice(0, 200)}` });
       }
+function sanitizeUnitOnlyResponseItem(item: Record<string, string>) {
+  const stripPackTitle = (s: string) =>
+    String(s || '')
+      .replace(/\s*\((?:fardo|caixa|display|pct|pacote\s+com)[^)]*\)/gi, '')
+      .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
+        const u = unit.toLowerCase() === 'gr' ? 'g' : unit.toLowerCase();
+        return `${val.replace('.', ',')} ${u}`;
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleanErp = (s: string) =>
+    String(s || '')
+      .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
+        const u = unit.toUpperCase() === 'GR' ? 'G' : unit.toUpperCase();
+        return `${val.replace('.', ',')}${u}`;
+      })
+      .replace(/\b(?:FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleanDesc = (s: string) =>
+    String(s || '')
+      .replace(/em\s+(?:fardo|caixa|display|embalagem\s+coletiva)\s+com\s+\d+\s+(?:pacotes?|unidades?|sach[eê]s?|latas?)\s+de\s+(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l))(?:\s*\([^)]*total[^)]*\))?/gi, 'em embalagem de $1')
+      .replace(/\s*\((?:peso\s+)?total\s+[^)]*\)/gi, '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  return {
+    ...item,
+    nome_ecommerce: stripPackTitle(item.nome_ecommerce),
+    nome_fabricante: stripPackTitle(item.nome_fabricante),
+    nome_erp: cleanErp(item.nome_erp),
+    descricao_linear: cleanDesc(item.descricao_linear),
+  };
+}
+
       const gJson = await gRes.json();
       const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       const parsed = JSON.parse(rawText);
+      const cleanedItems = Array.isArray(parsed?.items)
+        ? parsed.items.map((it: Record<string, string>) => sanitizeUnitOnlyResponseItem(it))
+        : [];
       return jsonResp(request, 200, {
         model,
-        items: Array.isArray(parsed?.items) ? parsed.items : [],
+        items: cleanedItems,
       });
     } catch (err) {
       return jsonResp(request, 502, { error: `Falha ao processar resposta do Gemini: ${(err as Error)?.message || ''}` });
