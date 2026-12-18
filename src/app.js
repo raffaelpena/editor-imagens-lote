@@ -22,6 +22,7 @@ import {
   parseSearchQueries,
   searchProductImage,
   fetchAndValidateImage,
+  isLowResolution,
 } from './core/image-fetcher.js';
 import { buildZipBlob, deduplicateName } from './core/zip-builder.js';
 import { buildCsvReport, formatBytes, escapeHtml } from './core/csv-exporter.js';
@@ -166,6 +167,7 @@ const el = {
   padMarginValue: document.getElementById('padMarginValue'),
   optAutoTrim: document.getElementById('optAutoTrim'),
   optStripSideBanner: document.getElementById('optStripSideBanner'),
+  optEnhanceQuality: document.getElementById('optEnhanceQuality'),
   optNoUpscale: document.getElementById('optNoUpscale'),
   outputFormat: document.getElementById('outputFormat'),
   outputQuality: document.getElementById('outputQuality'),
@@ -182,6 +184,7 @@ const el = {
   cntAll: document.getElementById('cntAll'),
   cntMatched: document.getElementById('cntMatched'),
   cntUnmatched: document.getElementById('cntUnmatched'),
+  cntLowRes: document.getElementById('cntLowRes'),
   searchInput: document.getElementById('searchInput'),
   swapSuggestionBanner: document.getElementById('swapSuggestionBanner'),
   swapSuggestionText: document.getElementById('swapSuggestionText'),
@@ -317,9 +320,10 @@ function getResizeConfig() {
     padMargin: parseInt(el.padMargin.value, 10) || 0,
     autoTrim: el.optAutoTrim.checked,
     stripSideBanner: el.optStripSideBanner.checked,
+    enhanceQuality: el.optEnhanceQuality.checked,
     noUpscale: el.optNoUpscale.checked,
     format: el.outputFormat.value,
-    quality: (parseInt(el.outputQuality.value, 10) || 92) / 100,
+    quality: (parseInt(el.outputQuality.value, 10) || 95) / 100,
   };
 }
 
@@ -348,9 +352,10 @@ function captureCurrentSnapshot() {
       padMargin: parseInt(el.padMargin.value, 10) || 0,
       autoTrim: el.optAutoTrim.checked,
       stripSideBanner: el.optStripSideBanner.checked,
+      enhanceQuality: el.optEnhanceQuality.checked,
       noUpscale: el.optNoUpscale.checked,
       format: el.outputFormat.value,
-      quality: parseInt(el.outputQuality.value, 10) || 92,
+      quality: parseInt(el.outputQuality.value, 10) || 95,
     },
     viewMode: state.viewMode,
   };
@@ -382,9 +387,10 @@ function applySnapshotToEditor(snapshot) {
     el.padMarginValue.textContent = `${el.padMargin.value}%`;
     el.optAutoTrim.checked = rc.autoTrim ?? true;
     el.optStripSideBanner.checked = rc.stripSideBanner ?? true;
+    el.optEnhanceQuality.checked = rc.enhanceQuality ?? true;
     el.optNoUpscale.checked = rc.noUpscale ?? false;
     el.outputFormat.value = rc.format || 'original';
-    el.outputQuality.value = String(rc.quality ?? 92);
+    el.outputQuality.value = String(rc.quality ?? 95);
     el.qualityValue.textContent = `${el.outputQuality.value}%`;
 
     syncActivePresetFromInputs();
@@ -1083,6 +1089,7 @@ el.outputQuality.addEventListener('input', () => {
   el.optTransparentBg,
   el.optAutoTrim,
   el.optStripSideBanner,
+  el.optEnhanceQuality,
   el.optNoUpscale,
   el.outputFormat,
   el.optIgnoreExt,
@@ -1106,7 +1113,10 @@ function applyEcommercePreset() {
   el.padMarginValue.textContent = '6%';
   el.optAutoTrim.checked = true;
   el.optStripSideBanner.checked = true;
+  el.optEnhanceQuality.checked = true;
   el.outputFormat.value = 'image/jpeg';
+  el.outputQuality.value = '95';
+  el.qualityValue.textContent = '95%';
   syncActivePresetFromInputs();
   updateResizeControlsVisibility();
 }
@@ -1184,21 +1194,25 @@ function renderImages() {
 
   let matchedCount = 0;
   let unmatchedCount = 0;
+  let lowResCount = 0;
   let exportableCount = 0;
 
   const enriched = state.images.map((img) => {
     const match = computeMatch(img);
     const dims = computeTargetDimensions(img.width, img.height, cfg);
     const skipped = !includedInExport(match);
+    const lowRes = isLowResolution(img.width, img.height);
     if (match.matched) matchedCount++;
     else unmatchedCount++;
+    if (lowRes) lowResCount++;
     if (!skipped) exportableCount++;
-    return { img, match, dims, skipped };
+    return { img, match, dims, skipped, lowRes };
   });
 
   el.cntAll.textContent = state.images.length;
   el.cntMatched.textContent = matchedCount;
   el.cntUnmatched.textContent = unmatchedCount;
+  el.cntLowRes.textContent = lowResCount;
   el.btnClearImages.classList.toggle('hidden', state.images.length === 0);
   el.btnDownloadZip.disabled = zipRunning || exportableCount === 0;
   const loadedIds = new Set(state.images.map(img => img.id));
@@ -1260,9 +1274,10 @@ function renderImages() {
     });
     el.exportSummary.append(quickBtn);
   }
-  const filtered = enriched.filter(({ img, match }) => {
+  const filtered = enriched.filter(({ img, match, lowRes }) => {
     if (state.filter === 'matched' && !match.matched) return false;
     if (state.filter === 'unmatched' && match.matched) return false;
+    if (state.filter === 'lowres' && !lowRes) return false;
     if (state.search) {
       const hay = `${img.name} ${match.outputName}`.toLowerCase();
       if (!hay.includes(state.search)) return false;
@@ -1277,7 +1292,7 @@ function renderImages() {
 
   const frag = document.createDocumentFragment();
 
-  for (const { img, match, dims, skipped } of filtered) {
+  for (const { img, match, dims, skipped, lowRes } of filtered) {
     const row = document.createElement('div');
     row.className = `img-row${skipped ? ' skipped' : ''}`;
     row.dataset.id = img.id;
@@ -1319,6 +1334,7 @@ function renderImages() {
         </div>
         <div class="meta-row">
           ${statusBadge}
+          ${lowRes ? '<span class="badge badge-amber" title="Imagem original abaixo de 600px — recomenda-se revisar">Baixa resolução</span>' : ''}
           ${match.candidates?.length > 1 ? `<select class="catalog-picker" aria-label="Escolher produto">
             <option value="">Escolher produto</option>
             ${match.candidates.map(p => `<option value="${p.id}" ${p.id === img.productId ? 'selected' : ''}>${escapeHtml(p.name + ' · ' + p.supplier + ' · ' + p.gtin)}</option>`).join('')}
@@ -1517,6 +1533,7 @@ async function startBatchFetch() {
   el.fetchNotFoundList.innerHTML = '';
 
   let foundCount = 0;
+  let lowResFoundCount = 0;
   let placeholderRejectedCount = 0;
   const notFound = [];
 
@@ -1565,6 +1582,7 @@ async function startBatchFetch() {
           candidates: res.candidates,
           candidateIndex: res.candidateIndex ?? 0,
         });
+        if (isLowResolution(w, h)) lowResFoundCount++;
         foundCount++;
         renderImages();
       } else {
@@ -1578,6 +1596,7 @@ async function startBatchFetch() {
 
     el.fetchResultSummary.innerHTML = `
       <span class="badge badge-green">${foundCount} encontrada(s)</span>
+      ${lowResFoundCount > 0 ? `<span class="badge badge-amber">${lowResFoundCount} em baixa resolução</span>` : ''}
       ${placeholderRejectedCount > 0 ? `<span class="badge badge-blue">${placeholderRejectedCount} placeholder(s) ignorado(s)</span>` : ''}
       ${notFound.length > 0 ? `<span class="badge badge-amber">${notFound.length} não encontrada(s)</span>` : ''}
       ${cancelFetchRequested ? `<span class="badge badge-gray">Busca interrompida</span>` : ''}

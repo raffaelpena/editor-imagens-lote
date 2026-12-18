@@ -338,6 +338,128 @@ function measureImageCrop(imageEl, cfg) {
   return { sx, sy, sw, sh, trimmed: bounds.trimmed, bannerStripped: bounds.bannerStripped };
 }
 
+/**
+ * Applies fast, local e-commerce image quality enhancements directly on an RGBA buffer:
+ * 1. Edge-connected near-white background cleanup -> pure #ffffff (protects interior white logos)
+ * 2. Gentle contrast boost (preserves pure white background)
+ * 3. Thresholded 3x3 Unsharp Mask sharpening (crisper labels/edges without amplifying flat noise)
+ *
+ * Mutates `rgba` in-place and returns it.
+ */
+export function enhanceEcommerceImage(rgba, width, height, options = {}) {
+  if (!rgba || width < 4 || height < 4) return rgba;
+
+  const cleanWhiteBg = options.cleanWhiteBg ?? true;
+  const contrast = options.contrast ?? 1.06;
+  const sharpenAmount = options.sharpenAmount ?? 0.45;
+  const sharpenThreshold = options.sharpenThreshold ?? 6;
+
+  const totalPx = width * height;
+
+  // 1. Edge-connected near-white cleanup (flood-fill from border pixels -> pure #ffffff)
+  if (cleanWhiteBg) {
+    const visited = new Uint8Array(totalPx);
+    const queue = new Int32Array(totalPx);
+    let head = 0;
+    let tail = 0;
+
+    const isNearWhiteBg = (pIdx) => {
+      const i = pIdx * 4;
+      if (rgba[i + 3] <= 15) return true;
+      const r = rgba[i];
+      const g = rgba[i + 1];
+      const b = rgba[i + 2];
+      const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      return minC >= 234 && maxC - minC <= 14;
+    };
+
+    const enqueue = (pIdx) => {
+      if (!visited[pIdx] && isNearWhiteBg(pIdx)) {
+        visited[pIdx] = 1;
+        queue[tail++] = pIdx;
+      }
+    };
+
+    for (let x = 0; x < width; x++) {
+      enqueue(x);
+      enqueue((height - 1) * width + x);
+    }
+    for (let y = 1; y < height - 1; y++) {
+      enqueue(y * width);
+      enqueue(y * width + (width - 1));
+    }
+
+    while (head < tail) {
+      const pIdx = queue[head++];
+      const i = pIdx * 4;
+      rgba[i] = 255;
+      rgba[i + 1] = 255;
+      rgba[i + 2] = 255;
+      rgba[i + 3] = 255;
+
+      const x = pIdx % width;
+      const y = (pIdx - x) / width;
+      if (x > 0) enqueue(pIdx - 1);
+      if (x < width - 1) enqueue(pIdx + 1);
+      if (y > 0) enqueue(pIdx - width);
+      if (y < height - 1) enqueue(pIdx + width);
+    }
+  }
+
+  // 2. Gentle contrast boost on non-white pixels
+  if (contrast !== 1) {
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i + 3] <= 15) continue;
+      const r = rgba[i];
+      const g = rgba[i + 1];
+      const b = rgba[i + 2];
+      if (r >= 250 && g >= 250 && b >= 250) continue;
+      rgba[i] = Math.max(0, Math.min(255, Math.round((r - 128) * contrast + 128)));
+      rgba[i + 1] = Math.max(0, Math.min(255, Math.round((g - 128) * contrast + 128)));
+      rgba[i + 2] = Math.max(0, Math.min(255, Math.round((b - 128) * contrast + 128)));
+    }
+  }
+
+  // 3. Thresholded 3x3 Gaussian Unsharp Mask (sharpens edges/text, skips pure white bg & flat noise)
+  if (sharpenAmount > 0) {
+    const src = new Uint8ClampedArray(rgba);
+    const stride = width * 4;
+
+    for (let y = 1; y < height - 1; y++) {
+      const rowOff = y * stride;
+      for (let x = 1; x < width - 1; x++) {
+        const i = rowOff + x * 4;
+        if (src[i + 3] <= 15) continue;
+        // Never introduce halos onto pure white background
+        if (src[i] >= 252 && src[i + 1] >= 252 && src[i + 2] >= 252) continue;
+
+        for (let c = 0; c < 3; c++) {
+          const ci = i + c;
+          const blur =
+            (src[ci - stride - 4] +
+              2 * src[ci - stride] +
+              src[ci - stride + 4] +
+              2 * src[ci - 4] +
+              4 * src[ci] +
+              2 * src[ci + 4] +
+              src[ci + stride - 4] +
+              2 * src[ci + stride] +
+              src[ci + stride + 4]) >>
+            4;
+          const diff = src[ci] - blur;
+          if (diff > sharpenThreshold || diff < -sharpenThreshold) {
+            const val = Math.round(src[ci] + diff * sharpenAmount);
+            rgba[ci] = val < 0 ? 0 : val > 255 ? 255 : val;
+          }
+        }
+      }
+    }
+  }
+
+  return rgba;
+}
+
 export async function renderToCanvas(imgObj, canvas, cfg) {
   const imageEl = await loadImageElement(imgObj.url);
   const crop = measureImageCrop(imageEl, cfg);
@@ -352,7 +474,7 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
   canvas.width = dims.outW;
   canvas.height = dims.outH;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: Boolean(cfg.enhanceQuality) });
   const mime = resolveMimeType(imgObj.file, cfg.format);
   // Apply white/opaque background across ALL resize modes unless transparentBg is explicitly checked
   const needsOpaqueBg = mime === 'image/jpeg' || (cfg.enabled && !cfg.transparentBg);
@@ -368,6 +490,14 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(imageEl, finalSx, finalSy, finalSw, finalSh, dims.drawX, dims.drawY, dims.drawW, dims.drawH);
 
+  if (cfg.enhanceQuality) {
+    const imgData = ctx.getImageData(0, 0, dims.outW, dims.outH);
+    enhanceEcommerceImage(imgData.data, dims.outW, dims.outH, {
+      cleanWhiteBg: needsOpaqueBg && (cfg.bgColor || '#ffffff').toLowerCase() === '#ffffff',
+    });
+    ctx.putImageData(imgData, 0, 0);
+  }
+
   return {
     dims: { ...dims, sx: finalSx, sy: finalSy, sw: finalSw, sh: finalSh },
     mime,
@@ -376,8 +506,8 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
 }
 
 export async function processImageToBytes(imgObj, cfg) {
-  // Fast path: if resize, autoTrim and stripSideBanner are OFF and output format is original, keep exact original bytes!
-  if (!cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && cfg.format === 'original') {
+  // Fast path: if resize, autoTrim, stripSideBanner and enhanceQuality are OFF and output format is original, keep exact original bytes!
+  if (!cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && !cfg.enhanceQuality && cfg.format === 'original') {
     const buf = await imgObj.file.arrayBuffer();
     return new Uint8Array(buf);
   }

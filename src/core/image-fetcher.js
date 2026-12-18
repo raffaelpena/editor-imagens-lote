@@ -6,6 +6,16 @@
 
 import { cleanText, sanitizeFilenamePart } from './rules.js';
 
+export const PREFERRED_MIN_DIM = 800;
+export const LOW_RES_THRESHOLD = 600;
+
+export function isLowResolution(width, height, threshold = LOW_RES_THRESHOLD) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return false;
+  return Math.max(w, h) < threshold;
+}
+
 const EAN_RE = /^\d{8,14}$/;
 
 const PLACEHOLDER_URL_RE =
@@ -573,24 +583,46 @@ async function searchSecondaryVtexByEan(ean, fetchImpl) {
  */
 export async function searchProductImage(query, options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const preferredMinDim = options.preferredMinDim ?? PREFERRED_MIN_DIM;
   const ean = cleanText(query.ean || '');
   const targetName = cleanText(query.targetName || '');
   let productName = cleanText(query.productName || '');
 
   const rejectedPlaceholders = [];
   const baseName = sanitizeFilenamePart(targetName || ean || productName || 'produto');
+  let bestLowResFallback = null;
+
+  const isHighRes = (hit) => {
+    const maxDim = Math.max(hit.width || 0, hit.height || 0);
+    // When skipPixelCheck is used in unit tests without dimensions, treat as accepted unless explicit dims provided
+    return maxDim === 0 || maxDim >= preferredMinDim;
+  };
+
+  const considerFallback = (hit) => {
+    if (!bestLowResFallback) {
+      bestLowResFallback = hit;
+      return;
+    }
+    const curArea = (bestLowResFallback.width || 0) * (bestLowResFallback.height || 0);
+    const newArea = (hit.width || 0) * (hit.height || 0);
+    if (newArea > curArea) {
+      bestLowResFallback = hit;
+    }
+  };
 
   const tryCandidates = async (candidates, source, matchedTitle) => {
+    let localFallback = null;
     for (let i = 0; i < candidates.length; i++) {
       const res = await fetchAndValidateImage(candidates[i], options);
       if (res.ok) {
         const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
-        return {
+        const hit = {
           found: true,
           blob: res.blob,
           fileName: `${baseName}${ext}`,
           width: res.width,
           height: res.height,
+          lowResolution: isLowResolution(res.width, res.height),
           source,
           url: res.url,
           originalUrl: candidates[i],
@@ -600,15 +632,19 @@ export async function searchProductImage(query, options = {}) {
           rejectedPlaceholders,
           reason: null,
         };
-      }
-      if (res.rejectedPlaceholder) {
+        if (isHighRes(hit)) return hit;
+        if (!localFallback || hit.width * hit.height > localFallback.width * localFallback.height) {
+          localFallback = hit;
+        }
+      } else if (res.rejectedPlaceholder) {
         rejectedPlaceholders.push({ source, url: candidates[i], reason: res.reason });
       }
     }
+    if (localFallback) considerFallback(localFallback);
     return null;
   };
 
-  // 1. Cobasi by exact EAN (best quality + multi-angle front selection)
+  // 1. Cobasi by exact EAN (best quality 1500x1500 + multi-angle front selection)
   if (ean) {
     const cobasi = await searchCobasiByEan(ean, fetchImpl);
     if (cobasi?.candidates?.length) {
@@ -626,12 +662,12 @@ export async function searchProductImage(query, options = {}) {
       if (hit) return hit;
     }
 
-    // 3. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage!)
+    // 3. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
     const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', productName || ean);
     if (cosmosHit) return cosmosHit;
 
-    // 4. Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) when Cosmos had 404 or placeholder
+    // 4. Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) when Cosmos had 404, placeholder, or low resolution
     if (options.enableSecondaryVtex !== false) {
       const secondary = await searchSecondaryVtexByEan(ean, fetchImpl);
       if (secondary?.candidates?.length) {
@@ -641,7 +677,7 @@ export async function searchProductImage(query, options = {}) {
     }
   }
 
-  // 5. Cobasi text search by product name (fallback when EAN wasn't indexed or Cosmos returned placeholder)
+  // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
   if (productName) {
     const byText = await searchCobasiByText(productName, fetchImpl);
     if (byText?.candidates?.length) {
@@ -650,12 +686,18 @@ export async function searchProductImage(query, options = {}) {
     }
   }
 
+  // 6. Accept the highest-resolution fallback found if no >= 800px image was available
+  if (bestLowResFallback) {
+    return bestLowResFallback;
+  }
+
   return {
     found: false,
     blob: null,
     fileName: `${baseName}.jpg`,
     width: 0,
     height: 0,
+    lowResolution: false,
     source: null,
     url: null,
     originalUrl: null,

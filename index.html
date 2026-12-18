@@ -142,6 +142,7 @@
                 <button type="button" class="filter-btn active" data-filter="all">Todas (<span id="cntAll">0</span>)</button>
                 <button type="button" class="filter-btn" data-filter="matched">Renomeadas (<span id="cntMatched">0</span>)</button>
                 <button type="button" class="filter-btn" data-filter="unmatched">Sem regra (<span id="cntUnmatched">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="lowres" title="Imagens originais com menos de 600px">Baixa res. (<span id="cntLowRes">0</span>)</button>
               </div>
               <input type="text" id="searchInput" class="search-input" placeholder="Filtrar por nome..." />
             </div>
@@ -410,6 +411,10 @@
                         <input type="checkbox" id="optStripSideBanner" checked />
                         <span>Remover faixas/banners laterais automaticamente (ex.: tarja lateral de texto)</span>
                       </label>
+                      <label class="check-row" style="margin-top:4px;">
+                        <input type="checkbox" id="optEnhanceQuality" checked />
+                        <span>Melhorar nitidez, contraste suave e branco puro (<code>#ffffff</code>)</span>
+                      </label>
                     </div>
 
                     <div class="form-group full" id="noUpscaleGroup">
@@ -436,8 +441,8 @@
                     <div class="form-group" id="qualityGroup">
                       <label for="outputQuality">Qualidade (JPG / WebP)</label>
                       <div class="range-row" style="padding-top:6px;">
-                        <input type="range" id="outputQuality" min="30" max="100" step="1" value="92" />
-                        <span class="range-value" id="qualityValue">92%</span>
+                        <input type="range" id="outputQuality" min="30" max="100" step="1" value="95" />
+                        <span class="range-value" id="qualityValue">95%</span>
                       </div>
                     </div>
                   </div>

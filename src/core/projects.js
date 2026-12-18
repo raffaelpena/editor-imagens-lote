@@ -22,9 +22,10 @@ export const DEFAULT_RESIZE_CONFIG = Object.freeze({
   padMargin: 0,
   autoTrim: true,
   stripSideBanner: true,
+  enhanceQuality: true,
   noUpscale: false,
   format: 'original',
-  quality: 92,
+  quality: 95,
 });
 
 const VALID_INPUT_MODES = new Set(['sideBySide', 'excel']);
@@ -134,6 +135,7 @@ export function normalizeProjectSnapshot(raw = {}) {
       padMargin: clampInt(rawResize.padMargin, 0, 25, base.resizeConfig.padMargin),
       autoTrim: typeof rawResize.autoTrim === 'boolean' ? rawResize.autoTrim : base.resizeConfig.autoTrim,
       stripSideBanner: typeof rawResize.stripSideBanner === 'boolean' ? rawResize.stripSideBanner : base.resizeConfig.stripSideBanner,
+      enhanceQuality: typeof rawResize.enhanceQuality === 'boolean' ? rawResize.enhanceQuality : base.resizeConfig.enhanceQuality,
       noUpscale: typeof rawResize.noUpscale === 'boolean' ? rawResize.noUpscale : base.resizeConfig.noUpscale,
       format: VALID_FORMATS.has(rawResize.format) ? rawResize.format : base.resizeConfig.format,
       quality: clampInt(rawResize.quality, 30, 100, base.resizeConfig.quality),
@@ -163,6 +165,7 @@ export function snapshotsEqual(a, b) {
     na.resizeConfig.padMargin === nb.resizeConfig.padMargin &&
     na.resizeConfig.autoTrim === nb.resizeConfig.autoTrim &&
     na.resizeConfig.stripSideBanner === nb.resizeConfig.stripSideBanner &&
+    na.resizeConfig.enhanceQuality === nb.resizeConfig.enhanceQuality &&
     na.resizeConfig.noUpscale === nb.resizeConfig.noUpscale &&
     na.resizeConfig.format === nb.resizeConfig.format &&
     na.resizeConfig.quality === nb.resizeConfig.quality

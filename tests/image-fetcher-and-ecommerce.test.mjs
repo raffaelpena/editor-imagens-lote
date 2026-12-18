@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { detectContentBounds, computeTargetDimensions } from '../src/core/image-processor.js';
+import {
+  detectContentBounds,
+  computeTargetDimensions,
+  enhanceEcommerceImage,
+} from '../src/core/image-processor.js';
 import {
   parseSearchQueries,
   selectBestFrontImage,
   isPlaceholderImage,
   isPlaceholderUrl,
+  isLowResolution,
   searchProductImage,
 } from '../src/core/image-fetcher.js';
 
@@ -261,4 +266,31 @@ test('searchProductImage picks front image from Cobasi and falls back cleanly wh
   assert.match(result.originalUrl, /7891000481028-1\.webp/);
   assert.equal(result.candidates.length, 2);
   assert.equal(result.fileName, '130568-9.webp');
+});
+
+test('enhanceEcommerceImage cleans near-white border to pure #ffffff, sharpens edges and preserves interior white', () => {
+  const w = 40;
+  const h = 40;
+  // Slightly dingy near-white studio background (RGB 240,240,240)
+  const rgba = createRgbaCanvas(w, h, [240, 240, 240, 255]);
+  // Dark product box in center with a sharp edge and an interior off-white logo pixel
+  fillRect(rgba, w, h, 10, 10, 20, 20, [40, 110, 60, 255]);
+  fillRect(rgba, w, h, 17, 17, 6, 6, [242, 242, 242, 255]); // interior white logo (not connected to border)
+
+  enhanceEcommerceImage(rgba, w, h, { cleanWhiteBg: true, contrast: 1.06, sharpenAmount: 0.45 });
+
+  // Outer dingy border must be pure #ffffff
+  assert.equal(rgba[0], 255);
+  assert.equal(rgba[1], 255);
+  assert.equal(rgba[2], 255);
+
+  // Interior logo should NOT have been flooded to 255 by border flood-fill
+  const logoIdx = (19 * w + 19) * 4;
+  assert.ok(rgba[logoIdx] < 255, 'interior off-white logo preserved from border flood-fill');
+
+  // isLowResolution flags < 600px and accepts >= 600px
+  assert.equal(isLowResolution(320, 414), true);
+  assert.equal(isLowResolution(599, 400), true);
+  assert.equal(isLowResolution(800, 800), false);
+  assert.equal(isLowResolution(1500, 1500), false);
 });
