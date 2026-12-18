@@ -20,6 +20,8 @@ export const DEFAULT_RESIZE_CONFIG = Object.freeze({
   bgColor: '#ffffff',
   transparentBg: false,
   padMargin: 0,
+  autoTrim: false,
+  stripSideBanner: false,
   noUpscale: false,
   format: 'original',
   quality: 92,
@@ -130,6 +132,8 @@ export function normalizeProjectSnapshot(raw = {}) {
         : base.resizeConfig.bgColor,
       transparentBg: typeof rawResize.transparentBg === 'boolean' ? rawResize.transparentBg : base.resizeConfig.transparentBg,
       padMargin: clampInt(rawResize.padMargin, 0, 25, base.resizeConfig.padMargin),
+      autoTrim: typeof rawResize.autoTrim === 'boolean' ? rawResize.autoTrim : base.resizeConfig.autoTrim,
+      stripSideBanner: typeof rawResize.stripSideBanner === 'boolean' ? rawResize.stripSideBanner : base.resizeConfig.stripSideBanner,
       noUpscale: typeof rawResize.noUpscale === 'boolean' ? rawResize.noUpscale : base.resizeConfig.noUpscale,
       format: VALID_FORMATS.has(rawResize.format) ? rawResize.format : base.resizeConfig.format,
       quality: clampInt(rawResize.quality, 30, 100, base.resizeConfig.quality),
@@ -157,6 +161,8 @@ export function snapshotsEqual(a, b) {
     na.resizeConfig.bgColor === nb.resizeConfig.bgColor &&
     na.resizeConfig.transparentBg === nb.resizeConfig.transparentBg &&
     na.resizeConfig.padMargin === nb.resizeConfig.padMargin &&
+    na.resizeConfig.autoTrim === nb.resizeConfig.autoTrim &&
+    na.resizeConfig.stripSideBanner === nb.resizeConfig.stripSideBanner &&
     na.resizeConfig.noUpscale === nb.resizeConfig.noUpscale &&
     na.resizeConfig.format === nb.resizeConfig.format &&
     na.resizeConfig.quality === nb.resizeConfig.quality

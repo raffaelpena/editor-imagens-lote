@@ -1352,6 +1352,61 @@ input[type="color"] {
   padding-top: 6px;
 }
 
+/* E-commerce preset highlight & Fetch modal */
+.preset-ecommerce {
+  border-color: var(--primary) !important;
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.modal-fetch {
+  max-width: 640px;
+  width: 95vw;
+}
+
+.fetch-results {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.fetch-not-found {
+  max-height: 160px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fetch-not-found-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.fetch-not-found-item:last-child {
+  border-bottom: none;
+}
+
+.fetch-not-found-item code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
 .hidden { display: none !important; }
 
 #offlineStatus {

@@ -18,6 +18,11 @@ import {
   renderToCanvas,
   processImageToBytes,
 } from './core/image-processor.js';
+import {
+  parseSearchQueries,
+  searchProductImage,
+  fetchAndValidateImage,
+} from './core/image-fetcher.js';
 import { buildZipBlob, deduplicateName } from './core/zip-builder.js';
 import { buildCsvReport, formatBytes, escapeHtml } from './core/csv-exporter.js';
 import {
@@ -158,6 +163,8 @@ const el = {
   optTransparentBg: document.getElementById('optTransparentBg'),
   padMargin: document.getElementById('padMargin'),
   padMarginValue: document.getElementById('padMarginValue'),
+  optAutoTrim: document.getElementById('optAutoTrim'),
+  optStripSideBanner: document.getElementById('optStripSideBanner'),
   optNoUpscale: document.getElementById('optNoUpscale'),
   outputFormat: document.getElementById('outputFormat'),
   outputQuality: document.getElementById('outputQuality'),
@@ -166,6 +173,7 @@ const el = {
   dropzone: document.getElementById('dropzone'),
   btnPickFiles: document.getElementById('btnPickFiles'),
   btnPickFolder: document.getElementById('btnPickFolder'),
+  btnOpenFetchModal: document.getElementById('btnOpenFetchModal'),
   fileInput: document.getElementById('fileInput'),
   folderInput: document.getElementById('folderInput'),
   btnClearImages: document.getElementById('btnClearImages'),
@@ -192,7 +200,23 @@ const el = {
   previewCanvas: document.getElementById('previewCanvas'),
   modalMeta: document.getElementById('modalMeta'),
   btnCloseModal: document.getElementById('btnCloseModal'),
+  btnModalNextAngle: document.getElementById('btnModalNextAngle'),
   btnModalDownload: document.getElementById('btnModalDownload'),
+
+  fetchImagesModal: document.getElementById('fetchImagesModal'),
+  btnCloseFetchModal: document.getElementById('btnCloseFetchModal'),
+  btnFillMissingFromRules: document.getElementById('btnFillMissingFromRules'),
+  fetchQueriesInput: document.getElementById('fetchQueriesInput'),
+  optFetchApplyEcommerce: document.getElementById('optFetchApplyEcommerce'),
+  fetchProgressWrap: document.getElementById('fetchProgressWrap'),
+  fetchProgressLabel: document.getElementById('fetchProgressLabel'),
+  fetchProgressPct: document.getElementById('fetchProgressPct'),
+  fetchProgressFill: document.getElementById('fetchProgressFill'),
+  fetchResultSummary: document.getElementById('fetchResultSummary'),
+  fetchNotFoundList: document.getElementById('fetchNotFoundList'),
+  btnStopFetch: document.getElementById('btnStopFetch'),
+  btnStartFetch: document.getElementById('btnStartFetch'),
+
   toastContainer: document.getElementById('toastContainer'),
 };
 
@@ -286,6 +310,8 @@ function getResizeConfig() {
     bgColor: el.bgColor.value || '#ffffff',
     transparentBg: el.optTransparentBg.checked,
     padMargin: parseInt(el.padMargin.value, 10) || 0,
+    autoTrim: el.optAutoTrim.checked,
+    stripSideBanner: el.optStripSideBanner.checked,
     noUpscale: el.optNoUpscale.checked,
     format: el.outputFormat.value,
     quality: (parseInt(el.outputQuality.value, 10) || 92) / 100,
@@ -315,6 +341,8 @@ function captureCurrentSnapshot() {
       bgColor: el.bgColor.value || '#ffffff',
       transparentBg: el.optTransparentBg.checked,
       padMargin: parseInt(el.padMargin.value, 10) || 0,
+      autoTrim: el.optAutoTrim.checked,
+      stripSideBanner: el.optStripSideBanner.checked,
       noUpscale: el.optNoUpscale.checked,
       format: el.outputFormat.value,
       quality: parseInt(el.outputQuality.value, 10) || 92,
@@ -347,6 +375,8 @@ function applySnapshotToEditor(snapshot) {
     el.optTransparentBg.checked = rc.transparentBg ?? false;
     el.padMargin.value = String(rc.padMargin ?? 0);
     el.padMarginValue.textContent = `${el.padMargin.value}%`;
+    el.optAutoTrim.checked = rc.autoTrim ?? false;
+    el.optStripSideBanner.checked = rc.stripSideBanner ?? false;
     el.optNoUpscale.checked = rc.noUpscale ?? false;
     el.outputFormat.value = rc.format || 'original';
     el.outputQuality.value = String(rc.quality ?? 92);
@@ -918,6 +948,11 @@ el.btnPickFolder.addEventListener('click', (e) => {
   el.folderInput.click();
 });
 
+el.btnOpenFetchModal.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openFetchModal();
+});
+
 el.dropzone.addEventListener('click', () => el.fileInput.click());
 
 el.fileInput.addEventListener('change', (e) => {
@@ -984,6 +1019,16 @@ function syncActivePresetFromInputs() {
   const mode = el.resizeMode.value;
   el.presetContainer.querySelectorAll('.preset-chip').forEach((chip) => {
     if (chip.dataset.mode !== mode) return;
+    if (chip.dataset.ecommerce === '1') {
+      if (
+        chip.dataset.w === el.targetWidth.value &&
+        chip.dataset.h === el.targetHeight.value &&
+        el.optAutoTrim.checked
+      ) {
+        chip.classList.add('active');
+      }
+      return;
+    }
     if (mode === 'percent' && chip.dataset.scale === el.targetPercent.value) {
       chip.classList.add('active');
     } else if (
@@ -1031,6 +1076,8 @@ el.outputQuality.addEventListener('input', () => {
 [
   el.bgColor,
   el.optTransparentBg,
+  el.optAutoTrim,
+  el.optStripSideBanner,
   el.optNoUpscale,
   el.outputFormat,
   el.optIgnoreExt,
@@ -1043,9 +1090,29 @@ el.outputQuality.addEventListener('input', () => {
   });
 });
 
+function applyEcommercePreset() {
+  el.optEnableResize.checked = true;
+  el.resizeMode.value = 'pad';
+  el.targetWidth.value = '1000';
+  el.targetHeight.value = '1000';
+  el.bgColor.value = '#ffffff';
+  el.optTransparentBg.checked = false;
+  el.padMargin.value = '6';
+  el.padMarginValue.textContent = '6%';
+  el.optAutoTrim.checked = true;
+  el.optStripSideBanner.checked = true;
+  el.outputFormat.value = 'image/jpeg';
+  syncActivePresetFromInputs();
+  updateResizeControlsVisibility();
+}
+
 el.presetContainer.addEventListener('click', (e) => {
   const chip = e.target.closest('.preset-chip');
   if (!chip) return;
+  if (chip.dataset.ecommerce === '1') {
+    applyEcommercePreset();
+    return;
+  }
   clearActivePreset();
   chip.classList.add('active');
 
@@ -1303,13 +1370,237 @@ async function openPreviewModal(img) {
   el.modalTitle.textContent = `${img.name}  →  ${match.outputName}`;
   el.previewModal.classList.add('open');
 
+  if (Array.isArray(img.candidates) && img.candidates.length > 1) {
+    const idx = (img.candidateIndex ?? 0) + 1;
+    el.btnModalNextAngle.textContent = `Trocar ângulo (${idx}/${img.candidates.length})`;
+    el.btnModalNextAngle.classList.remove('hidden');
+  } else {
+    el.btnModalNextAngle.classList.add('hidden');
+  }
+
   try {
-    const { dims, mime } = await renderToCanvas(img, el.previewCanvas, cfg);
-    el.modalMeta.textContent = `Original: ${img.width}×${img.height}px  •  Saída: ${dims.outW}×${dims.outH}px (${mime.replace('image/', '').toUpperCase()})`;
+    const { dims, mime, crop } = await renderToCanvas(img, el.previewCanvas, cfg);
+    const notes = [];
+    if (crop?.bannerStripped) notes.push('faixa lateral removida');
+    if (crop?.trimmed) notes.push('bordas ajustadas');
+    if (img.source) notes.push(`fonte: ${img.source}`);
+    const extra = notes.length ? `  •  ${notes.join(', ')}` : '';
+    el.modalMeta.textContent = `Original: ${img.width}×${img.height}px  •  Saída: ${dims.outW}×${dims.outH}px (${mime.replace('image/', '').toUpperCase()})${extra}`;
   } catch {
     el.modalMeta.textContent = 'Erro ao renderizar prévia.';
   }
 }
+
+el.btnModalNextAngle.addEventListener('click', async () => {
+  const img = state.images.find((i) => i.id === state.previewItemId);
+  if (!img || !Array.isArray(img.candidates) || img.candidates.length <= 1) return;
+
+  el.btnModalNextAngle.disabled = true;
+  el.btnModalNextAngle.textContent = 'Carregando foto...';
+  try {
+    const total = img.candidates.length;
+    for (let step = 1; step <= total; step++) {
+      const nextIdx = ((img.candidateIndex ?? 0) + step) % total;
+      const res = await fetchAndValidateImage(img.candidates[nextIdx]);
+      if (res.ok) {
+        const newFile = new File([res.blob], img.name, { type: res.blob.type || 'image/jpeg' });
+        URL.revokeObjectURL(img.url);
+        img.file = newFile;
+        img.size = newFile.size;
+        img.url = URL.createObjectURL(newFile);
+        img.width = res.width || img.width;
+        img.height = res.height || img.height;
+        img.candidateIndex = nextIdx;
+        renderImages();
+        await openPreviewModal(img);
+        showToast(`Ângulo ${nextIdx + 1}/${total} carregado!`, 'info');
+        break;
+      }
+    }
+  } catch {
+    showToast('Não foi possível carregar outro ângulo.', 'warning');
+  } finally {
+    el.btnModalNextAngle.disabled = false;
+  }
+});
+
+// ============================================================
+// FETCH PRODUCT IMAGES MODAL (EAN / PRODUCT NAME)
+// ============================================================
+let isFetchingBatch = false;
+let cancelFetchRequested = false;
+
+function openFetchModal() {
+  el.fetchImagesModal.classList.add('open');
+  el.fetchQueriesInput.focus();
+}
+
+function closeFetchModal() {
+  if (isFetchingBatch) {
+    cancelFetchRequested = true;
+  }
+  el.fetchImagesModal.classList.remove('open');
+}
+
+function fillMissingFromRules() {
+  if (!state.rules.length) {
+    showToast('Adicione primeiro uma lista De → Para para preencher os faltantes.', 'warning');
+    return;
+  }
+  const matchedFromKeys = new Set();
+  for (const img of state.images) {
+    const m = computeMatch(img);
+    if (m.matched && m.matchedRule?.from) {
+      matchedFromKeys.add(m.matchedRule.from.toLowerCase());
+    }
+  }
+  const missing = state.rules.filter((r) => !matchedFromKeys.has(r.from.toLowerCase()));
+  if (!missing.length) {
+    showToast('Todos os itens da lista De → Para já possuem imagem carregada!', 'success');
+    return;
+  }
+  el.fetchQueriesInput.value = missing.map((r) => `${r.from}\t${r.to}`).join('\n');
+  showToast(`${missing.length} ${missing.length === 1 ? 'item faltante preenchido' : 'itens faltantes preenchidos'}.`, 'info');
+}
+
+async function startBatchFetch() {
+  if (isFetchingBatch) return;
+  const queries = parseSearchQueries(el.fetchQueriesInput.value);
+  if (!queries.length) {
+    showToast('Cole ao menos um EAN ou nome de produto para buscar.', 'warning');
+    return;
+  }
+
+  if (el.optFetchApplyEcommerce.checked) {
+    applyEcommercePreset();
+  }
+
+  isFetchingBatch = true;
+  cancelFetchRequested = false;
+  el.btnStartFetch.disabled = true;
+  el.btnStopFetch.textContent = 'Parar busca';
+  el.fetchProgressWrap.classList.add('visible');
+  el.fetchProgressFill.style.width = '0%';
+  el.fetchProgressPct.textContent = '0%';
+  el.fetchResultSummary.classList.add('hidden');
+  el.fetchNotFoundList.classList.add('hidden');
+  el.fetchNotFoundList.innerHTML = '';
+
+  let foundCount = 0;
+  let placeholderRejectedCount = 0;
+  const notFound = [];
+
+  try {
+    for (let i = 0; i < queries.length; i++) {
+      if (cancelFetchRequested) break;
+      const q = queries[i];
+      const label = q.targetName || q.ean || q.productName;
+      el.fetchProgressLabel.textContent = `Buscando (${i + 1}/${queries.length}): ${label}`;
+
+      const res = await searchProductImage(q);
+      placeholderRejectedCount += res.rejectedPlaceholders?.length || 0;
+
+      if (res.found && res.blob) {
+        const hasRuleForEan =
+          q.ean && state.rules.some((r) => r.from.toLowerCase() === q.ean.toLowerCase());
+        const fileBase = hasRuleForEan ? q.ean : q.targetName || q.ean || res.fileName.replace(/\.[^.]+$/, '');
+        const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
+        const finalFileName = `${fileBase}${ext}`;
+        const file = new File([res.blob], finalFileName, { type: res.blob.type || 'image/jpeg' });
+        const url = URL.createObjectURL(file);
+
+        let w = res.width;
+        let h = res.height;
+        if (!w || !h) {
+          try {
+            const loaded = await loadImageElement(url);
+            w = loaded.naturalWidth;
+            h = loaded.naturalHeight;
+          } catch {
+            w = 0;
+            h = 0;
+          }
+        }
+
+        state.images.push({
+          id: nextId++,
+          file,
+          name: file.name,
+          size: file.size,
+          url,
+          width: w,
+          height: h,
+          customName: null,
+          source: res.source,
+          candidates: res.candidates,
+          candidateIndex: res.candidateIndex ?? 0,
+        });
+        foundCount++;
+        renderImages();
+      } else {
+        notFound.push({ query: q, reason: res.reason });
+      }
+
+      const pct = Math.round(((i + 1) / queries.length) * 100);
+      el.fetchProgressFill.style.width = `${pct}%`;
+      el.fetchProgressPct.textContent = `${pct}%`;
+    }
+
+    el.fetchResultSummary.innerHTML = `
+      <span class="badge badge-green">${foundCount} encontrada(s)</span>
+      ${placeholderRejectedCount > 0 ? `<span class="badge badge-blue">${placeholderRejectedCount} placeholder(s) ignorado(s)</span>` : ''}
+      ${notFound.length > 0 ? `<span class="badge badge-amber">${notFound.length} não encontrada(s)</span>` : ''}
+      ${cancelFetchRequested ? `<span class="badge badge-gray">Busca interrompida</span>` : ''}
+    `;
+    el.fetchResultSummary.classList.remove('hidden');
+
+    if (notFound.length > 0) {
+      el.fetchNotFoundList.innerHTML = notFound
+        .map(({ query, reason }) => {
+          const searchTerm = encodeURIComponent([query.ean, query.productName].filter(Boolean).join(' '));
+          const googleUrl = `https://www.google.com/search?tbm=isch&q=${searchTerm}`;
+          return `
+            <div class="fetch-not-found-item">
+              <div>
+                <code>${escapeHtml(query.targetName || query.ean || query.productName)}</code>
+                ${query.ean && query.targetName ? ` <span style="color:var(--text-muted);">(${escapeHtml(query.ean)})</span>` : ''}
+                <div style="color:var(--text-muted); font-size:0.72rem;">${escapeHtml(reason || 'Não encontrado')}</div>
+              </div>
+              <a class="btn btn-secondary btn-xs" href="${googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
+            </div>
+          `;
+        })
+        .join('');
+      el.fetchNotFoundList.classList.remove('hidden');
+    }
+
+    showToast(
+      foundCount > 0
+        ? `${foundCount} ${foundCount === 1 ? 'imagem encontrada' : 'imagens encontradas'} e carregadas!`
+        : 'Nenhuma imagem encontrada para os códigos informados.',
+      foundCount > 0 ? 'success' : 'warning'
+    );
+  } finally {
+    isFetchingBatch = false;
+    cancelFetchRequested = false;
+    el.btnStartFetch.disabled = false;
+    el.btnStopFetch.textContent = 'Fechar';
+  }
+}
+
+el.btnCloseFetchModal.addEventListener('click', closeFetchModal);
+el.btnStopFetch.addEventListener('click', () => {
+  if (isFetchingBatch) {
+    cancelFetchRequested = true;
+  } else {
+    closeFetchModal();
+  }
+});
+el.fetchImagesModal.addEventListener('click', (e) => {
+  if (e.target === el.fetchImagesModal && !isFetchingBatch) closeFetchModal();
+});
+el.btnFillMissingFromRules.addEventListener('click', fillMissingFromRules);
+el.btnStartFetch.addEventListener('click', startBatchFetch);
 
 function closePreviewModal() {
   el.previewModal.classList.remove('open');
@@ -1324,6 +1615,7 @@ el.previewModal.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (el.previewModal.classList.contains('open')) closePreviewModal();
+  if (el.fetchImagesModal.classList.contains('open')) closeFetchModal();
   if (el.projectModal.classList.contains('open')) closeProjectModal();
   if (el.deleteProjectModal.classList.contains('open')) closeDeleteProjectModal();
 });
