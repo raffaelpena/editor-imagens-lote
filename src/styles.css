@@ -1407,6 +1407,259 @@ input[type="color"] {
   font-weight: 600;
 }
 
+/* ============================================================
+   FICHA E-COMMERCE (isolada em src/ficha/*)
+   ============================================================ */
+.ficha-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ficha-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ficha-limit-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.ficha-limit-control input[type="number"] {
+  width: 62px !important;
+  padding: 4px 6px !important;
+  font-size: 0.8rem !important;
+  text-align: center;
+}
+
+.ficha-limit-chips {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.ficha-import-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.ficha-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ficha-progress-bar {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.ficha-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.ficha-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #fff;
+  overflow: hidden;
+}
+
+.ficha-card.ficha-status-alert {
+  border-color: #f59e0b;
+}
+
+.ficha-card.ficha-status-ready {
+  border-color: #10b981;
+}
+
+.ficha-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.ficha-card-ids {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ficha-code-pill {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  background: #fff;
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.ficha-erp-orig {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ficha-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ficha-card-body {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 16px;
+  padding: 14px;
+}
+
+@media (max-width: 900px) {
+  .ficha-card-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ficha-photo-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ficha-photo-box {
+  width: 100%;
+  height: 190px;
+  border: 2px dashed var(--border-strong);
+  border-radius: 8px;
+  background: #fff;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 6px;
+}
+
+.ficha-photo-box:focus,
+.ficha-photo-box.dragover {
+  outline: none;
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.ficha-photo-box img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.ficha-photo-empty {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.ficha-photo-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.ficha-compat-detail {
+  color: #b45309;
+  font-size: 0.72rem;
+}
+
+.ficha-photo-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ficha-url-row {
+  display: flex;
+  gap: 5px;
+}
+
+.ficha-url-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.75rem !important;
+  padding: 4px 7px !important;
+}
+
+.ficha-send-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.ficha-fields-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ficha-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .ficha-field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ficha-field input,
+.ficha-field select,
+.ficha-field textarea {
+  width: 100%;
+  font-size: 0.84rem;
+}
+
+.ficha-char-counter {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ficha-char-counter.over {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.input-over-limit {
+  border-color: var(--danger) !important;
+  background: var(--danger-soft) !important;
+}
+
+.badge-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .hidden { display: none !important; }
 
 #offlineStatus {

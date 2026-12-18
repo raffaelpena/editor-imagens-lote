@@ -1,5 +1,6 @@
 import { setupAccount } from './cloud/account.js';
 import { setupCatalog } from './catalog/ui.js';
+import { setupFichaEcommerce } from './ficha/ui.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
 import {
@@ -261,6 +262,8 @@ function setActiveView(view) {
   el.viewProjects.classList.toggle('hidden', view !== 'projects');
   document.getElementById('viewCatalog').classList.toggle('hidden', view !== 'catalog');
   document.getElementById('navCatalog').classList.toggle('active', view === 'catalog');
+  document.getElementById('viewFicha')?.classList.toggle('hidden', view !== 'ficha');
+  document.getElementById('navFicha')?.classList.toggle('active', view === 'ficha');
   el.navEditor.classList.toggle('active', isEditor);
   el.navProjects.classList.toggle('active', view === 'projects');
   closeMobileSidebar();
@@ -1866,6 +1869,14 @@ function* originalVersions() {
 const catalog = setupCatalog({
   navigate: setActiveView, render: renderImages, notify: showToast,
   addFiles, download: triggerBlobDownload, versions: processedVersions, originals: originalVersions,
+});
+
+setupFichaEcommerce({
+  navigate: setActiveView,
+  notify: showToast,
+  addFiles,
+  download: triggerBlobDownload,
+  listCatalogProducts: () => catalog.listProducts(),
 });
 
 setupAccount(setActiveView);

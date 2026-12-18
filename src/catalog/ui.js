@@ -222,7 +222,8 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
     db = connection;
     await refresh();
     byId('navCatalog').disabled = false;
-    source.options[1].disabled = false;
+    const catalogOpt = source.querySelector('option[value="catalog"]');
+    if (catalogOpt) catalogOpt.disabled = false;
     window.addEventListener('focus', () => refresh().catch(report));
   }).catch(() => {
     byId('navCatalog').textContent = 'Catálogo indisponível';
@@ -231,6 +232,7 @@ export function setupCatalog({ navigate, render, notify, addFiles, download, ver
 
   return {
     enabled,
+    listProducts: () => products.slice(),
     match(img, format, sequence, template = pattern.value === 'custom' ? custom.value : pattern.value) {
       return catalogMatch(img, index, template, format, sequence, products);
     },

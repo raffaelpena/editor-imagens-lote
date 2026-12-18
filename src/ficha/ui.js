@@ -1,0 +1,813 @@
+// Controlador isolado da aba "Ficha E-commerce"
+// Plugado em src/app.js via injeção de dependências (mesmo padrão de setupCatalog e setupAccount).
+
+import { escapeHtml } from '../core/csv-exporter.js';
+import { fetchAndValidateImage } from '../core/image-fetcher.js';
+import { PET_CATEGORIES } from './categories.js';
+import { classifyWmsRule } from './wms-rules.js';
+import {
+  DEFAULT_ERP_NAME_LIMIT,
+  parseBatchFichaLines,
+  createFichaItem,
+  getItemOverallStatus,
+  buildFichaCsv,
+} from './model.js';
+import { createFichaStorage } from './storage.js';
+import {
+  buildGoogleImagesUrl,
+  buildTargetPhotoFilename,
+  findOfficialPhotoForItem,
+  loadPhotoFromManualUrl,
+  wrapManualFileForItem,
+} from './service.js';
+
+export function setupFichaEcommerce({ navigate, notify, addFiles, download, listCatalogProducts }) {
+  const view = document.getElementById('viewFicha');
+  const navBtn = document.getElementById('navFicha');
+  if (!view || !navBtn) return { refresh: () => {} };
+
+  navBtn.addEventListener('click', () => navigate('ficha'));
+
+  // Estado local 100% isolado desta aba
+  let storage = null;
+  let items = [];
+  let erpLimit = DEFAULT_ERP_NAME_LIMIT;
+  let activeFilter = 'all'; // 'all' | 'pending' | 'ready' | 'alert'
+  let searchQuery = '';
+  let isSearchingBatch = false;
+  let cancelBatch = false;
+
+  // Blobs/Files da sessão (NUNCA salvos no IndexedDB EditorImagensFicha)
+  const sessionPhotos = new Map(); // itemId -> { file, objectUrl }
+
+  function setSessionPhoto(itemId, file) {
+    const prev = sessionPhotos.get(itemId);
+    if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+    if (!file) {
+      sessionPhotos.delete(itemId);
+      return;
+    }
+    sessionPhotos.set(itemId, { file, objectUrl: URL.createObjectURL(file) });
+  }
+
+  function clearAllSessionPhotos() {
+    for (const entry of sessionPhotos.values()) {
+      if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    }
+    sessionPhotos.clear();
+  }
+
+  async function copyText(text, label) {
+    const val = String(text || '').trim();
+    if (!val) {
+      notify(`${label} está vazio.`, 'warning');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(val);
+      notify(`${label} copiado!`, 'success');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      notify(`${label} copiado!`, 'success');
+    }
+  }
+
+  // Renderização inicial da estrutura estática dentro de #viewFicha
+  view.innerHTML = `
+    <div class="ficha-layout">
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2 class="card-title">Ficha E-commerce — Enriquecimento em Lote</h2>
+            <span class="badge badge-blue" id="fichaTotalBadge">0 itens</span>
+          </div>
+          <div class="ficha-header-controls">
+            <label class="ficha-limit-control" title="Limite máximo de caracteres para o Nome Curto ERP">
+              <span>Limite Nome ERP:</span>
+              <input type="number" id="fichaErpLimit" min="15" max="80" value="${DEFAULT_ERP_NAME_LIMIT}" />
+              <div class="ficha-limit-chips" id="fichaLimitChips">
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="30">30</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="35">35</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="40">40</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="45">45</button>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <div class="ficha-import-grid">
+            <div class="ficha-import-box">
+              <div class="field-label">
+                <span>Colar itens em lote (<code>COD SIG | GTIN | Descrição ERP</code> — aceita Tab do Excel, <code>;</code> ou <code>|</code>)</span>
+              </div>
+              <textarea
+                id="fichaBatchInput"
+                class="code-area"
+                rows="4"
+                spellcheck="false"
+                placeholder="130240-0&#9;7891000248010&#9;CAT CHOW ADULTO CARNE 10,1KG&#10;130241-8&#9;7891000247945&#9;CAT CHOW ADULTO CARNE 10x1KG"
+              ></textarea>
+              <div class="ficha-import-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="fichaBtnAddLines">+ Adicionar linhas</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnImportCatalog">Puxar do Catálogo GTIN / SIG</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="images-toolbar">
+          <div class="filter-group" id="fichaFilterGroup">
+            <button type="button" class="filter-btn active" data-filter="all">Todos (<span id="fichaCntAll">0</span>)</button>
+            <button type="button" class="filter-btn" data-filter="pending">Pendentes (<span id="fichaCntPending">0</span>)</button>
+            <button type="button" class="filter-btn" data-filter="ready">Prontos (<span id="fichaCntReady">0</span>)</button>
+            <button type="button" class="filter-btn" data-filter="alert">Com alerta (<span id="fichaCntAlert">0</span>)</button>
+          </div>
+          <div class="ficha-toolbar-right">
+            <input type="text" id="fichaSearchInput" class="search-input" placeholder="Filtrar por SIG, GTIN ou nome..." />
+            <button type="button" class="btn btn-primary btn-sm" id="fichaBtnSearchAll">Buscar fotos faltantes</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnSendAll">Enviar fotos p/ Editor</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnExportCsv">Exportar CSV</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="fichaBtnClear">Limpar</button>
+          </div>
+        </div>
+
+        <div class="ficha-progress-bar hidden" id="fichaProgressWrap">
+          <div class="progress-text">
+            <span id="fichaProgressLabel">Buscando fotos oficiais...</span>
+            <span id="fichaProgressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="fichaProgressFill"></div>
+          </div>
+        </div>
+
+        <div class="ficha-list" id="fichaList">
+          <div class="empty-state">
+            <strong>Nenhum item na Ficha E-commerce ainda.</strong>
+            <p>Cole linhas no campo acima (<code>COD SIG | GTIN | Descrição ERP</code>) ou clique em <strong>Puxar do Catálogo GTIN / SIG</strong>.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+
+  const q = (id) => document.getElementById(id);
+  const dom = {
+    totalBadge: q('fichaTotalBadge'),
+    erpLimitInput: q('fichaErpLimit'),
+    limitChips: q('fichaLimitChips'),
+    batchInput: q('fichaBatchInput'),
+    btnAddLines: q('fichaBtnAddLines'),
+    btnImportCatalog: q('fichaBtnImportCatalog'),
+    filterGroup: q('fichaFilterGroup'),
+    cntAll: q('fichaCntAll'),
+    cntPending: q('fichaCntPending'),
+    cntReady: q('fichaCntReady'),
+    cntAlert: q('fichaCntAlert'),
+    searchInput: q('fichaSearchInput'),
+    btnSearchAll: q('fichaBtnSearchAll'),
+    btnSendAll: q('fichaBtnSendAll'),
+    btnExportCsv: q('fichaBtnExportCsv'),
+    btnClear: q('fichaBtnClear'),
+    progressWrap: q('fichaProgressWrap'),
+    progressLabel: q('fichaProgressLabel'),
+    progressPct: q('fichaProgressPct'),
+    progressFill: q('fichaProgressFill'),
+    list: q('fichaList'),
+  };
+
+  function categoryOptionsHtml(selected) {
+    return PET_CATEGORIES.map(
+      (cat) => `<option value="${escapeHtml(cat)}"${cat === selected ? ' selected' : ''}>${escapeHtml(cat)}</option>`
+    ).join('');
+  }
+
+  function render() {
+    let pendingCount = 0;
+    let readyCount = 0;
+    let alertCount = 0;
+
+    const enriched = items.map((item) => {
+      const status = getItemOverallStatus(item, erpLimit);
+      if (status === 'ready') readyCount++;
+      else if (status === 'alert') alertCount++;
+      else pendingCount++;
+      return { item, status };
+    });
+
+    dom.totalBadge.textContent = `${items.length} ${items.length === 1 ? 'item' : 'itens'}`;
+    dom.cntAll.textContent = items.length;
+    dom.cntPending.textContent = pendingCount;
+    dom.cntReady.textContent = readyCount;
+    dom.cntAlert.textContent = alertCount;
+    dom.btnExportCsv.disabled = items.length === 0;
+    dom.btnClear.disabled = items.length === 0;
+
+    const filtered = enriched.filter(({ item, status }) => {
+      if (activeFilter !== 'all' && status !== activeFilter) return false;
+      if (searchQuery) {
+        const hay = `${item.codSig} ${item.gtin} ${item.erpDescription} ${item.ecommerceName} ${item.manufacturer} ${item.wmsRule}`.toLowerCase();
+        if (!hay.includes(searchQuery)) return false;
+      }
+      return true;
+    });
+
+    if (items.length === 0) {
+      dom.list.innerHTML = `
+        <div class="empty-state">
+          <strong>Nenhum item na Ficha E-commerce ainda.</strong>
+          <p>Cole linhas no campo acima (<code>COD SIG | GTIN | Descrição ERP</code>) ou clique em <strong>Puxar do Catálogo GTIN / SIG</strong>.</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (filtered.length === 0) {
+      dom.list.innerHTML = `<div class="empty-state">Nenhum item corresponde ao filtro atual.</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const { item, status } of filtered) {
+      const card = document.createElement('article');
+      card.className = `ficha-card ficha-status-${status}`;
+      card.dataset.id = item.id;
+
+      const session = sessionPhotos.get(item.id);
+      const thumbSrc = session?.objectUrl || item.photoUrl || '';
+      const erpLen = (item.erpShortName || '').length;
+      const overLimit = erpLen > erpLimit;
+
+      const compatBadgeClass =
+        item.photoStatus === 'ok'
+          ? 'badge-green'
+          : item.photoStatus === 'check'
+            ? 'badge-amber'
+            : item.photoStatus === 'mismatch' || item.photoStatus === 'not_found'
+              ? 'badge-danger'
+              : 'badge-gray';
+
+      const compatLabel =
+        item.photoStatus === 'searching'
+          ? 'Buscando foto...'
+          : item.photoCompatLabel ||
+            (item.photoStatus === 'pending' ? 'Foto pendente' : 'Sem foto');
+
+      const wmsClass =
+        item.wmsTone === 'blue'
+          ? 'badge-blue'
+          : item.wmsTone === 'amber'
+            ? 'badge-amber'
+            : item.wmsTone === 'green'
+              ? 'badge-green'
+              : 'badge-gray';
+
+      const googleUrl = buildGoogleImagesUrl(item);
+      const targetFilename = buildTargetPhotoFilename(item, session?.file?.type || 'image/jpeg');
+
+      card.innerHTML = `
+        <div class="ficha-card-head">
+          <div class="ficha-card-ids">
+            ${item.codSig ? `<span class="ficha-code-pill">SIG: <strong>${escapeHtml(item.codSig)}</strong></span>` : ''}
+            ${item.gtin ? `<span class="ficha-code-pill">GTIN: <strong>${escapeHtml(item.gtin)}</strong></span>` : ''}
+            <span class="ficha-erp-orig" title="Descrição ERP original">${escapeHtml(item.erpDescription || 'Sem descrição ERP')}</span>
+          </div>
+          <div class="ficha-card-badges">
+            <span class="badge ${wmsClass}" title="${escapeHtml(item.wmsReason || '')}">WMS: ${escapeHtml(item.wmsRule)}</span>
+            ${item.sentToEditor ? '<span class="badge badge-green">No Editor ✓</span>' : ''}
+            <button type="button" class="btn btn-danger-ghost btn-xs" data-action="remove" title="Remover item">Remover</button>
+          </div>
+        </div>
+
+        <div class="ficha-card-body">
+          <!-- Coluna Foto + Fallback -->
+          <div class="ficha-photo-col">
+            <div class="ficha-photo-box" tabindex="0" data-action="photo-dropzone" title="Arraste uma foto aqui, clique para escolher ou foque e pressione Ctrl+V">
+              ${
+                thumbSrc
+                  ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.ecommerceName || item.codSig)}" />`
+                  : `<div class="ficha-photo-empty">Sem foto<br /><small>Arraste, clique ou Ctrl+V</small></div>`
+              }
+              <input type="file" accept="image/*" class="hidden" data-action="photo-file-input" />
+            </div>
+
+            <div class="ficha-photo-meta">
+              <span class="badge ${compatBadgeClass}">${escapeHtml(compatLabel)}</span>
+              ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px${item.photoSource ? ` • ${escapeHtml(item.photoSource)}` : ''}</small>` : ''}
+              ${item.photoCompatDetails?.length ? `<small class="ficha-compat-detail">${escapeHtml(item.photoCompatDetails.join(' | '))}</small>` : ''}
+            </div>
+
+            <div class="ficha-photo-actions">
+              <button type="button" class="btn btn-primary btn-xs" data-action="search-photo">Buscar foto</button>
+              ${
+                item.photoCandidates?.length > 1
+                  ? `<button type="button" class="btn btn-secondary btn-xs" data-action="next-angle">Ângulo (${(item.photoCandidateIndex || 0) + 1}/${item.photoCandidates.length})</button>`
+                  : ''
+              }
+              <a class="btn btn-secondary btn-xs" href="${googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
+            </div>
+
+            <div class="ficha-url-row">
+              <input type="url" class="ficha-url-input" data-field="manualUrl" placeholder="Colar URL da imagem..." />
+              <button type="button" class="btn btn-secondary btn-xs" data-action="apply-url">Usar</button>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-primary btn-sm ficha-send-btn"
+              data-action="send-editor"
+              ${session?.file || item.photoUrl ? '' : 'disabled'}
+              title="Envia para o Editor em Lote já renomeada como ${escapeHtml(targetFilename)}"
+            >
+              Enviar p/ Editor (${escapeHtml(targetFilename)})
+            </button>
+          </div>
+
+          <!-- Coluna Campos E-commerce -->
+          <div class="ficha-fields-col">
+            <div class="ficha-field">
+              <div class="field-label">
+                <span>Nome Padrão E-commerce</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="ecommerceName">Copiar</button>
+              </div>
+              <input type="text" data-field="ecommerceName" value="${escapeHtml(item.ecommerceName)}" />
+            </div>
+
+            <div class="ficha-field-row">
+              <div class="ficha-field">
+                <div class="field-label"><span>Nome Fabricante</span></div>
+                <input type="text" data-field="manufacturer" value="${escapeHtml(item.manufacturer)}" placeholder="Ex.: Nestlé Purina" />
+              </div>
+
+              <div class="ficha-field">
+                <div class="field-label">
+                  <span>Nome Curto ERP</span>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="ficha-char-counter${overLimit ? ' over' : ''}" data-role="erp-counter">${erpLen}/${erpLimit}</span>
+                    <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="erpShortName">Copiar</button>
+                  </div>
+                </div>
+                <input type="text" data-field="erpShortName" class="${overLimit ? 'input-over-limit' : ''}" value="${escapeHtml(item.erpShortName)}" />
+              </div>
+            </div>
+
+            <div class="ficha-field">
+              <div class="field-label">
+                <span>Categoria</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="category">Copiar</button>
+              </div>
+              <select data-field="category">${categoryOptionsHtml(item.category)}</select>
+            </div>
+
+            <div class="ficha-field">
+              <div class="field-label">
+                <span>Descrição Linear</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="linearDescription">Copiar</button>
+              </div>
+              <textarea rows="2" data-field="linearDescription">${escapeHtml(item.linearDescription)}</textarea>
+            </div>
+          </div>
+        </div>
+      `;
+
+      frag.appendChild(card);
+    }
+
+    dom.list.innerHTML = '';
+    dom.list.appendChild(frag);
+  }
+
+  async function saveItem(item) {
+    item.updatedAt = new Date().toISOString();
+    if (storage) await storage.putItem(item);
+  }
+
+  async function searchPhotoForSingle(item) {
+    item.photoStatus = 'searching';
+    render();
+    try {
+      const res = await findOfficialPhotoForItem(item);
+      item.photoStatus = res.photoStatus;
+      item.photoSource = res.photoSource;
+      item.photoTitle = res.photoTitle;
+      item.photoUrl = res.photoUrl;
+      item.photoWidth = res.photoWidth;
+      item.photoHeight = res.photoHeight;
+      item.photoCompatLabel = res.photoCompatLabel;
+      item.photoCompatDetails = res.photoCompatDetails;
+      item.photoCandidates = res.photoCandidates;
+      item.photoCandidateIndex = res.photoCandidateIndex;
+      if (res.file) setSessionPhoto(item.id, res.file);
+      await saveItem(item);
+    } catch {
+      item.photoStatus = 'not_found';
+      item.photoCompatLabel = 'Erro ao buscar foto';
+      await saveItem(item);
+    }
+    render();
+  }
+
+  async function sendItemToEditor(item, navigateAfter = true) {
+    let file = sessionPhotos.get(item.id)?.file || null;
+    if (!file && item.photoUrl) {
+      // Se o usuário recarregou a página (F5) e só havia URL salva no IndexedDB, rebaixa o blob na hora
+      const res = await fetchAndValidateImage(item.photoUrl);
+      if (res.ok && res.blob) {
+        const fname = buildTargetPhotoFilename(item, res.blob.type || 'image/jpeg');
+        file = new File([res.blob], fname, { type: res.blob.type || 'image/jpeg' });
+        setSessionPhoto(item.id, file);
+      }
+    }
+    if (!file) {
+      notify('Nenhuma foto carregada para enviar ao Editor.', 'warning');
+      return false;
+    }
+    // Garante o nome exato <COD_SIG>.jpg antes de enviar
+    const targetName = buildTargetPhotoFilename(item, file.type || 'image/jpeg');
+    const renamedFile = file.name === targetName ? file : new File([file], targetName, { type: file.type || 'image/jpeg' });
+    await addFiles([renamedFile], item.catalogProductId || null);
+    item.sentToEditor = true;
+    await saveItem(item);
+    render();
+    if (navigateAfter) {
+      notify(`Foto ${targetName} enviada ao Editor em Lote!`, 'success');
+      navigate('editor');
+    }
+    return true;
+  }
+
+  // ============================================================
+  // EVENTOS DA ABA
+  // ============================================================
+  async function updateErpLimit(val) {
+    const num = Math.max(15, Math.min(80, parseInt(val, 10) || DEFAULT_ERP_NAME_LIMIT));
+    erpLimit = num;
+    dom.erpLimitInput.value = String(num);
+    if (storage) await storage.setSetting('erpLimit', num);
+    render();
+  }
+
+  dom.erpLimitInput.addEventListener('change', () => updateErpLimit(dom.erpLimitInput.value));
+  dom.limitChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-limit]');
+    if (btn) updateErpLimit(btn.dataset.limit);
+  });
+
+  dom.btnAddLines.addEventListener('click', async () => {
+    const parsed = parseBatchFichaLines(dom.batchInput.value);
+    if (!parsed.length) {
+      notify('Cole ao menos uma linha (COD SIG | GTIN | Descrição ERP).', 'warning');
+      return;
+    }
+    const created = parsed.map((row) => createFichaItem(row, erpLimit));
+    items = [...created, ...items];
+    if (storage) await storage.putMany(created);
+    dom.batchInput.value = '';
+    notify(`${created.length} ${created.length === 1 ? 'item adicionado' : 'itens adicionados'} à Ficha E-commerce!`, 'success');
+    render();
+  });
+
+  dom.btnImportCatalog.addEventListener('click', async () => {
+    const catalogProducts = typeof listCatalogProducts === 'function' ? listCatalogProducts() : [];
+    if (!catalogProducts.length) {
+      notify('Nenhum produto cadastrado no Catálogo GTIN / SIG ainda.', 'warning');
+      return;
+    }
+    const existingKeys = new Set(
+      items.map((it) => `${it.codSig}|${it.gtin}`.toLowerCase())
+    );
+    const created = [];
+    for (const p of catalogProducts) {
+      const codSig = p.sigs?.[0] || '';
+      const gtin = p.gtins?.[0] || '';
+      const key = `${codSig}|${gtin}`.toLowerCase();
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      created.push(
+        createFichaItem(
+          {
+            codSig,
+            gtin,
+            erpDescription: p.name || '',
+            manufacturer: p.supplier || '',
+            catalogProductId: p.id,
+          },
+          erpLimit
+        )
+      );
+    }
+    if (!created.length) {
+      notify('Todos os produtos do Catálogo GTIN / SIG já estão na Ficha.', 'info');
+      return;
+    }
+    items = [...created, ...items];
+    if (storage) await storage.putMany(created);
+    notify(`${created.length} ${created.length === 1 ? 'produto importado' : 'produtos importados'} do Catálogo!`, 'success');
+    render();
+  });
+
+  dom.filterGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.filter-btn');
+    if (!btn) return;
+    dom.filterGroup.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeFilter = btn.dataset.filter;
+    render();
+  });
+
+  dom.searchInput.addEventListener('input', () => {
+    searchQuery = dom.searchInput.value.trim().toLowerCase();
+    render();
+  });
+
+  dom.btnSearchAll.addEventListener('click', async () => {
+    if (isSearchingBatch) {
+      cancelBatch = true;
+      return;
+    }
+    const targets = items.filter((it) => it.photoStatus === 'pending' || it.photoStatus === 'not_found');
+    if (!targets.length) {
+      notify('Não há itens pendentes de foto.', 'info');
+      return;
+    }
+    isSearchingBatch = true;
+    cancelBatch = false;
+    dom.btnSearchAll.textContent = 'Parar busca';
+    dom.progressWrap.classList.remove('hidden');
+
+    let found = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        if (cancelBatch) break;
+        const it = targets[i];
+        dom.progressLabel.textContent = `Buscando (${i + 1}/${targets.length}): ${it.codSig || it.gtin || it.erpDescription}`;
+        await searchPhotoForSingle(it);
+        if (it.photoStatus !== 'not_found') found++;
+        const pct = Math.round(((i + 1) / targets.length) * 100);
+        dom.progressFill.style.width = `${pct}%`;
+        dom.progressPct.textContent = `${pct}%`;
+      }
+      notify(`Busca concluída: ${found}/${targets.length} foto(s) localizada(s).`, found > 0 ? 'success' : 'warning');
+    } finally {
+      isSearchingBatch = false;
+      cancelBatch = false;
+      dom.btnSearchAll.textContent = 'Buscar fotos faltantes';
+      setTimeout(() => dom.progressWrap.classList.add('hidden'), 1500);
+    }
+  });
+
+  dom.btnSendAll.addEventListener('click', async () => {
+    const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && it.photoStatus !== 'mismatch');
+    if (!ready.length) {
+      notify('Nenhuma foto compatível pronta para enviar ao Editor.', 'warning');
+      return;
+    }
+    let sent = 0;
+    for (const it of ready) {
+      if (await sendItemToEditor(it, false)) sent++;
+    }
+    if (sent > 0) {
+      notify(`${sent} ${sent === 1 ? 'foto enviada' : 'fotos enviadas'} para o Editor em Lote!`, 'success');
+      navigate('editor');
+    }
+  });
+
+  dom.btnExportCsv.addEventListener('click', () => {
+    if (!items.length) return;
+    const csv = buildFichaCsv(items);
+    const stamp = new Date().toISOString().slice(0, 10);
+    download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `ficha-ecommerce-${stamp}.csv`);
+    notify(`CSV exportado com ${items.length} ${items.length === 1 ? 'item' : 'itens'}!`, 'success');
+  });
+
+  dom.btnClear.addEventListener('click', async () => {
+    if (!items.length) return;
+    if (!confirm('Limpar todos os itens da Ficha E-commerce?')) return;
+    clearAllSessionPhotos();
+    items = [];
+    if (storage) await storage.clearItems();
+    render();
+    notify('Lote da Ficha E-commerce limpo.', 'info');
+  });
+
+  // Delegação de eventos nos cards
+  dom.list.addEventListener('click', async (e) => {
+    const card = e.target.closest('.ficha-card');
+    if (!card) return;
+    const item = items.find((it) => it.id === card.dataset.id);
+    if (!item) return;
+
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    const action = actionEl.dataset.action;
+
+    if (action === 'remove') {
+      setSessionPhoto(item.id, null);
+      items = items.filter((it) => it.id !== item.id);
+      if (storage) await storage.deleteItem(item.id);
+      render();
+    } else if (action === 'copy') {
+      const field = actionEl.dataset.copy;
+      const labels = {
+        ecommerceName: 'Nome E-commerce',
+        erpShortName: 'Nome Curto ERP',
+        category: 'Categoria',
+        linearDescription: 'Descrição Linear',
+      };
+      await copyText(item[field], labels[field] || field);
+    } else if (action === 'search-photo') {
+      await searchPhotoForSingle(item);
+    } else if (action === 'next-angle') {
+      const total = item.photoCandidates?.length || 0;
+      if (total <= 1) return;
+      for (let step = 1; step <= total; step++) {
+        const nextIdx = ((item.photoCandidateIndex || 0) + step) % total;
+        const url = item.photoCandidates[nextIdx];
+        const res = await fetchAndValidateImage(url);
+        if (res.ok && res.blob) {
+          const fname = buildTargetPhotoFilename(item, res.blob.type || 'image/jpeg');
+          setSessionPhoto(item.id, new File([res.blob], fname, { type: res.blob.type || 'image/jpeg' }));
+          item.photoCandidateIndex = nextIdx;
+          item.photoUrl = url;
+          item.photoWidth = res.width || item.photoWidth;
+          item.photoHeight = res.height || item.photoHeight;
+          await saveItem(item);
+          render();
+          notify(`Ângulo ${nextIdx + 1}/${total} aplicado!`, 'info');
+          break;
+        }
+      }
+    } else if (action === 'apply-url') {
+      const input = card.querySelector('input[data-field="manualUrl"]');
+      const url = input?.value?.trim();
+      if (!url) {
+        notify('Cole a URL da imagem primeiro.', 'warning');
+        return;
+      }
+      try {
+        const res = await loadPhotoFromManualUrl(item, url);
+        item.photoStatus = res.photoStatus;
+        item.photoSource = res.photoSource;
+        item.photoTitle = res.photoTitle;
+        item.photoUrl = res.photoUrl;
+        item.photoWidth = res.photoWidth;
+        item.photoHeight = res.photoHeight;
+        item.photoCompatLabel = res.photoCompatLabel;
+        item.photoCompatDetails = res.photoCompatDetails;
+        setSessionPhoto(item.id, res.file);
+        await saveItem(item);
+        render();
+        notify('Imagem carregada pela URL!', 'success');
+      } catch (err) {
+        notify(err?.message || 'Erro ao carregar imagem da URL.', 'warning');
+      }
+    } else if (action === 'photo-dropzone') {
+      const fileInput = card.querySelector('input[data-action="photo-file-input"]');
+      if (fileInput && e.target !== fileInput) fileInput.click();
+    } else if (action === 'send-editor') {
+      await sendItemToEditor(item, true);
+    }
+  });
+
+  // Edição inline dos campos de texto e categoria + contador ao vivo
+  dom.list.addEventListener('input', async (e) => {
+    const fieldEl = e.target.closest('[data-field]');
+    if (!fieldEl || fieldEl.dataset.field === 'manualUrl') return;
+    const card = e.target.closest('.ficha-card');
+    if (!card) return;
+    const item = items.find((it) => it.id === card.dataset.id);
+    if (!item) return;
+
+    const field = fieldEl.dataset.field;
+    item[field] = fieldEl.value;
+
+    if (field === 'erpShortName') {
+      const len = fieldEl.value.length;
+      const counter = card.querySelector('[data-role="erp-counter"]');
+      if (counter) {
+        counter.textContent = `${len}/${erpLimit}`;
+        counter.classList.toggle('over', len > erpLimit);
+      }
+      fieldEl.classList.toggle('input-over-limit', len > erpLimit);
+    }
+
+    if (field === 'manufacturer') {
+      const wms = classifyWmsRule(item.erpDescription, item.manufacturer);
+      item.wmsRule = wms.rule;
+      item.wmsTone = wms.tone;
+      item.wmsReason = wms.reason;
+    }
+
+    await saveItem(item);
+  });
+
+  dom.list.addEventListener('change', async (e) => {
+    // Upload local no card
+    if (e.target.matches('input[data-action="photo-file-input"]')) {
+      const card = e.target.closest('.ficha-card');
+      const item = items.find((it) => it.id === card?.dataset.id);
+      const rawFile = e.target.files?.[0];
+      if (!item || !rawFile) return;
+      const res = wrapManualFileForItem(item, rawFile);
+      item.photoStatus = res.photoStatus;
+      item.photoSource = res.photoSource;
+      item.photoTitle = res.photoTitle;
+      item.photoUrl = '';
+      item.photoCompatLabel = res.photoCompatLabel;
+      item.photoCompatDetails = [];
+      setSessionPhoto(item.id, res.file);
+      await saveItem(item);
+      render();
+      notify(`Foto local aplicada para ${item.codSig || item.gtin}!`, 'success');
+      return;
+    }
+    // Select categoria
+    if (e.target.matches('select[data-field="category"]')) {
+      const card = e.target.closest('.ficha-card');
+      const item = items.find((it) => it.id === card?.dataset.id);
+      if (!item) return;
+      item.category = e.target.value;
+      await saveItem(item);
+      render();
+    }
+  });
+
+  // Drag & Drop de foto direto no card
+  dom.list.addEventListener('dragover', (e) => {
+    const dz = e.target.closest('[data-action="photo-dropzone"]');
+    if (!dz) return;
+    e.preventDefault();
+    dz.classList.add('dragover');
+  });
+
+  dom.list.addEventListener('dragleave', (e) => {
+    const dz = e.target.closest('[data-action="photo-dropzone"]');
+    if (dz) dz.classList.remove('dragover');
+  });
+
+  dom.list.addEventListener('drop', async (e) => {
+    const dz = e.target.closest('[data-action="photo-dropzone"]');
+    if (!dz) return;
+    e.preventDefault();
+    dz.classList.remove('dragover');
+    const card = dz.closest('.ficha-card');
+    const item = items.find((it) => it.id === card?.dataset.id);
+    const rawFile = e.dataTransfer?.files?.[0];
+    if (!item || !rawFile || !rawFile.type.startsWith('image/')) return;
+    const res = wrapManualFileForItem(item, rawFile);
+    item.photoStatus = res.photoStatus;
+    item.photoSource = res.photoSource;
+    item.photoTitle = res.photoTitle;
+    item.photoUrl = '';
+    item.photoCompatLabel = res.photoCompatLabel;
+    item.photoCompatDetails = [];
+    setSessionPhoto(item.id, res.file);
+    await saveItem(item);
+    render();
+    notify(`Foto aplicada por arrastar/soltar para ${item.codSig || item.gtin}!`, 'success');
+  });
+
+  // Colar imagem da área de transferência (Ctrl+V) direto no card focado
+  dom.list.addEventListener('paste', async (e) => {
+    const card = e.target.closest('.ficha-card');
+    if (!card) return;
+    const item = items.find((it) => it.id === card.dataset.id);
+    if (!item) return;
+
+    const clipItems = Array.from(e.clipboardData?.items || []);
+    const imgClip = clipItems.find((ci) => ci.type && ci.type.startsWith('image/'));
+    if (!imgClip) return;
+
+    e.preventDefault();
+    const rawFile = imgClip.getAsFile();
+    if (!rawFile) return;
+    const res = wrapManualFileForItem(item, rawFile);
+    item.photoStatus = res.photoStatus;
+    item.photoSource = 'Ctrl+V';
+    item.photoTitle = 'Imagem colada';
+    item.photoUrl = '';
+    item.photoCompatLabel = 'Foto colada (Ctrl+V)';
+    item.photoCompatDetails = [];
+    setSessionPhoto(item.id, res.file);
+    await saveItem(item);
+    render();
+    notify(`Imagem colada (Ctrl+V) para ${item.codSig || item.gtin}!`, 'success');
+  });
+
+  // Inicialização assíncrona do IndexedDB isolado EditorImagensFicha
+  (async () => {
+    storage = await createFichaStorage();
+    erpLimit = await storage.getSetting('erpLimit', DEFAULT_ERP_NAME_LIMIT);
+    dom.erpLimitInput.value = String(erpLimit);
+    items = await storage.listItems();
+    render();
+  })();
+
+  return { refresh: render };
+}

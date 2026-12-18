@@ -44,6 +44,9 @@ jobs:
       - name: Run e-commerce image cleanup and product fetcher tests
         run: node --test tests/image-fetcher-and-ecommerce.test.mjs
 
+      - name: Run Ficha E-commerce unit tests
+        run: node --test tests/ficha.test.mjs
+
       - name: Run real browser E2E tests (Headless Chrome)
         run: node --test tests/e2e-browser.test.mjs
 
