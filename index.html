@@ -113,6 +113,7 @@
             <div class="dropzone-actions">
               <button type="button" class="btn btn-primary btn-sm" id="btnPickFiles">Selecionar Imagens</button>
               <button type="button" class="btn btn-secondary btn-sm" id="btnPickFolder">Selecionar Pasta</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnOpenFetchModal" title="Buscar imagens de produtos online por EAN/GTIN ou nome">Buscar por EAN / Produto</button>
             </div>
             <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
             <input type="file" id="folderInput" accept="image/*" webkitdirectory multiple class="hidden" />
@@ -343,6 +344,7 @@
                 <div id="resizeControls">
                   <div class="field-label"><span>Atalhos de resolução</span></div>
                   <div class="presets" id="presetContainer">
+                    <button type="button" class="preset-chip preset-ecommerce" data-w="1000" data-h="1000" data-mode="pad" data-ecommerce="1" title="Fundo branco 1000×1000, margem 6%, auto-recorte e remoção de faixas laterais">E-commerce 1000&times;1000</button>
                     <button type="button" class="preset-chip" data-w="500" data-h="500" data-mode="pad">500&times;500</button>
                     <button type="button" class="preset-chip" data-w="800" data-h="800" data-mode="pad">800&times;800</button>
                     <button type="button" class="preset-chip active" data-w="1000" data-h="1000" data-mode="fit">1000&times;1000</button>
@@ -395,6 +397,18 @@
                         <input type="range" id="padMargin" min="0" max="25" step="1" value="0" />
                         <span class="range-value" id="padMarginValue">0%</span>
                       </div>
+                    </div>
+
+                    <div class="form-group full" id="ecommerceCleanupGroup">
+                      <label>Padronização E-commerce (Recorte &amp; Limpeza)</label>
+                      <label class="check-row" style="margin-top:4px;">
+                        <input type="checkbox" id="optAutoTrim" />
+                        <span>Recorte automático de bordas brancas (remove excesso de margem e ganchos)</span>
+                      </label>
+                      <label class="check-row" style="margin-top:4px;">
+                        <input type="checkbox" id="optStripSideBanner" />
+                        <span>Remover faixas/banners laterais automaticamente (ex.: tarja lateral de texto)</span>
+                      </label>
                     </div>
 
                     <div class="form-group full" id="noUpscaleGroup">
@@ -548,7 +562,10 @@
       </div>
       <div class="modal-footer">
         <span id="modalMeta"></span>
-        <button type="button" class="btn btn-primary btn-sm" id="btnModalDownload">Baixar esta imagem</button>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btnModalNextAngle" title="Alternar para outra foto encontrada deste produto">Trocar ângulo</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnModalDownload">Baixar esta imagem</button>
+        </div>
       </div>
     </div>
   </div>
@@ -593,6 +610,59 @@
         <div class="modal-form-actions">
           <button type="button" class="btn btn-secondary" id="btnCancelDeleteProject">Cancelar</button>
           <button type="button" class="btn btn-danger" id="btnConfirmDeleteProject">Excluir Projeto</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fetch Product Images Modal -->
+  <div class="modal-backdrop" id="fetchImagesModal">
+    <div class="modal modal-fetch">
+      <div class="modal-header">
+        <strong>Buscar Imagens por EAN / Produto</strong>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseFetchModal">&#10005; Fechar</button>
+      </div>
+      <div class="modal-form">
+        <div class="hint-box" style="margin-top:0;">
+          <span>&#128269;</span>
+          <span>Cole do Excel: <code>EAN</code>, <code>EAN [Tab] COD SIG</code> ou <code>EAN [Tab] COD SIG [Tab] Produto</code>. A busca prioriza automaticamente a <strong>frente da embalagem</strong> e rejeita imagens <strong>"Produto sem imagem"</strong>.</span>
+        </div>
+
+        <div class="form-group">
+          <div class="field-label">
+            <span>Lista de produtos para buscar</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnFillMissingFromRules">Preencher faltantes da lista De &rarr; Para</button>
+          </div>
+          <textarea
+            id="fetchQueriesInput"
+            class="code-area"
+            rows="7"
+            spellcheck="false"
+            placeholder="7891000481028&#9;130568-9&#9;ONE CORE MICROBIOMA CAO ADULTO&#10;7891000332382&#9;130658-8&#9;ONE GATO SUPERFOODS SALMAO 85G"
+          ></textarea>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" id="optFetchApplyEcommerce" checked />
+          <span>Ativar padrão <strong>E-commerce 1000&times;1000</strong> (fundo branco, margem 6%, auto-recorte e remoção de faixas laterais)</span>
+        </label>
+
+        <div class="progress-wrap" id="fetchProgressWrap">
+          <div class="progress-text">
+            <span id="fetchProgressLabel">Buscando imagens...</span>
+            <span id="fetchProgressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="fetchProgressFill"></div>
+          </div>
+        </div>
+
+        <div class="fetch-results hidden" id="fetchResultSummary"></div>
+        <div class="fetch-not-found hidden" id="fetchNotFoundList"></div>
+
+        <div class="modal-form-actions">
+          <button type="button" class="btn btn-secondary" id="btnStopFetch">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="btnStartFetch">Buscar Imagens</button>
         </div>
       </div>
     </div>

@@ -1,0 +1,670 @@
+// Browser-native product image search by EAN/GTIN or product name
+// Features:
+// - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
+// - Visual + URL placeholder rejection (avoids "PRODUTO SEM IMAGEM" placeholders like Pet Camp)
+// - CORS-safe multi-source cascade (Cobasi VTEX API, OpenPetFoodFacts, OpenFoodFacts, Cosmos via wsrv.nl)
+
+import { cleanText, sanitizeFilenamePart } from './rules.js';
+
+const EAN_RE = /^\d{8,14}$/;
+
+const PLACEHOLDER_URL_RE =
+  /(?:sem[-_ ]?imagem|sem[-_ ]?foto|no[-_ ]?image|no[-_ ]?photo|placeholder|indisponivel|not[-_ ]?found|default[-_ ]?product|img[-_ ]?padrao)/i;
+
+const FRONT_KEYWORDS_RE =
+  /(?:frente|front|principal|main|capa|embalagem[-_ ]?frente)/i;
+
+const BACK_OR_BAD_KEYWORDS_RE =
+  /(?:verso|costas|back|traseira|tabela|nutricional|ingredientes|composicao|niveis|garantia|lateral|lado|detalhe|croquete|grao|ambientada|lifestyle|banner|selo|infografico)/i;
+
+/**
+ * Parses batch search input pasted from Excel or typed manually.
+ * Supported formats per line:
+ *   - "7891000481028"
+ *   - "7891000481028\t130568-9"
+ *   - "7891000481028\t130568-9\tONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG"
+ *   - "130568-9\t7891000481028\tONE CORE..." (auto-detects which column is the EAN!)
+ *   - "Ração Purina One Gatos Castrados 1kg" (text-only search)
+ */
+export function parseSearchQueries(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const queries = [];
+
+  for (const rawLine of lines) {
+    const line = cleanText(rawLine);
+    if (!line) continue;
+
+    // Split by Tab, semicolon, pipe, or arrow
+    let parts;
+    if (line.includes('\t')) {
+      parts = line.split('\t').map(cleanText).filter(Boolean);
+    } else if (line.includes(';')) {
+      parts = line.split(';').map(cleanText).filter(Boolean);
+    } else if (line.includes('|')) {
+      parts = line.split('|').map(cleanText).filter(Boolean);
+    } else if (line.includes('->')) {
+      parts = line.split('->').map(cleanText).filter(Boolean);
+    } else {
+      parts = [line];
+    }
+
+    // Skip obvious header rows
+    if (
+      parts.length >= 1 &&
+      /^(gtin|ean|cod|codigo|código|sku|produto|status)$/i.test(parts[0])
+    ) {
+      continue;
+    }
+
+    if (parts.length === 1) {
+      const token = parts[0];
+      if (EAN_RE.test(token)) {
+        queries.push({ raw: line, ean: token, targetName: '', productName: '' });
+      } else {
+        // Check if starts with an EAN followed by spaces + target/product
+        const m = token.match(/^(\d{8,14})\s+(.+)$/);
+        if (m) {
+          const rest = cleanText(m[2]);
+          const looksLikeCode = /^[A-Za-z0-9._-]{2,24}$/.test(rest) && !/\s/.test(rest);
+          queries.push({
+            raw: line,
+            ean: m[1],
+            targetName: looksLikeCode ? rest : '',
+            productName: looksLikeCode ? '' : rest,
+          });
+        } else {
+          queries.push({ raw: line, ean: '', targetName: '', productName: token });
+        }
+      }
+      continue;
+    }
+
+    // Multi-column line: locate EAN column, target code column, and product name column
+    const eanIdx = parts.findIndex((p) => EAN_RE.test(p));
+    if (eanIdx !== -1) {
+      const ean = parts[eanIdx];
+      const others = parts.filter((_, i) => i !== eanIdx);
+      let targetName = '';
+      let productName = '';
+      for (const o of others) {
+        if (!targetName && /^[A-Za-z0-9._-]{2,28}$/.test(o) && !/\s/.test(o)) {
+          targetName = o;
+        } else {
+          productName = productName ? `${productName} ${o}` : o;
+        }
+      }
+      queries.push({ raw: line, ean, targetName, productName });
+    } else {
+      // No EAN: first token may be target code, rest is product name
+      const firstIsCode = /^[A-Za-z0-9._-]{2,28}$/.test(parts[0]) && !/\s/.test(parts[0]);
+      queries.push({
+        raw: line,
+        ean: '',
+        targetName: firstIsCode ? parts[0] : '',
+        productName: firstIsCode ? parts.slice(1).join(' ') : parts.join(' '),
+      });
+    }
+  }
+
+  return queries;
+}
+
+/**
+ * Checks whether a URL looks like a "no image / placeholder" graphic.
+ */
+export function isPlaceholderUrl(url) {
+  if (!url || typeof url !== 'string') return true;
+  return PLACEHOLDER_URL_RE.test(url);
+}
+
+/**
+ * Scores and sorts VTEX/catalog image entries so the FRONT of the packaging is always picked first.
+ * Solves Example 5 (e.g. Cobasi listing "7891000481028-2.webp" [back] at index 0 and "7891000481028-1.webp" [front] at index 1).
+ *
+ * Accepts array of strings or VTEX image objects { imageUrl, imageLabel, imageText }.
+ * Returns ordered array of clean image URLs.
+ */
+export function selectBestFrontImage(images, ean = '') {
+  if (!Array.isArray(images) || images.length === 0) return [];
+
+  const seen = new Set();
+  const scored = [];
+
+  images.forEach((entry, index) => {
+    const url = typeof entry === 'string' ? entry : entry?.imageUrl || entry?.url || '';
+    if (!url || seen.has(url) || isPlaceholderUrl(url)) return;
+    seen.add(url);
+
+    const label = typeof entry === 'object' ? String(entry?.imageLabel || '') : '';
+    const text = typeof entry === 'object' ? String(entry?.imageText || '') : '';
+
+    // Extract filename without query string
+    const cleanPath = url.split('?')[0];
+    const filename = cleanPath.slice(cleanPath.lastIndexOf('/') + 1);
+    const filenameNoExt = filename.replace(/\.[a-z0-9]+$/i, '');
+
+    let score = 0;
+
+    // 1. Explicit front keywords in filename or label
+    if (FRONT_KEYWORDS_RE.test(filename) || FRONT_KEYWORDS_RE.test(label)) {
+      score += 120;
+    }
+
+    // 2. Explicit back / nutrition / detail keywords in filename or label
+    if (BACK_OR_BAD_KEYWORDS_RE.test(filename) || BACK_OR_BAD_KEYWORDS_RE.test(label)) {
+      score -= 130;
+    }
+
+    // 3. Numbered suffix in filename (e.g. "7891000481028-1.webp" vs "7891000481028-2.webp")
+    const numMatch = filenameNoExt.match(/[-_](0?[1-9]\d?)$/);
+    if (numMatch) {
+      const n = parseInt(numMatch[1], 10);
+      if (n === 1) {
+        score += 100;
+      } else if (n === 2) {
+        score -= 70;
+      } else if (n >= 3) {
+        score -= 80 + Math.min(20, n);
+      }
+    }
+
+    // 4. EAN match in filename (bonus when filename is "<EAN>-1" or "<EAN>")
+    if (ean && filenameNoExt.includes(ean)) {
+      score += 15;
+    }
+
+    // 5. VTEX label hints
+    if (/^(1|main|principal|frente)$/i.test(label.trim())) {
+      score += 40;
+    }
+
+    // 6. Mild penalty if text explicitly says verso/tabela
+    if (BACK_OR_BAD_KEYWORDS_RE.test(text)) {
+      score -= 40;
+    }
+
+    // Preserve original order as slight tie-breaker
+    score -= index * 0.5;
+
+    scored.push({ url, score, index });
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.map((s) => s.url);
+}
+
+/**
+ * Inspects RGBA pixels of a decoded image to reject known "PRODUTO SEM IMAGEM" placeholders
+ * (such as the Pet Camp orange/purple gray-pouch placeholder returned by Cosmos — Example 4)
+ * and corrupt/blank images.
+ *
+ * Returns { isPlaceholder: boolean, reason: string | null }.
+ */
+export function isPlaceholderImage(rgba, width, height, url = '') {
+  if (url && isPlaceholderUrl(url)) {
+    return { isPlaceholder: true, reason: 'URL indica imagem placeholder' };
+  }
+  if (!rgba || width < 100 || height < 100) {
+    return { isPlaceholder: true, reason: 'Imagem muito pequena ou inválida' };
+  }
+
+  const step = Math.max(1, Math.floor(Math.max(width, height) / 160));
+  let totalSampled = 0;
+  let nonWhite = 0;
+  let orange = 0;
+  let purple = 0;
+  let neutralGray = 0;
+  let colorful = 0;
+
+  for (let y = 0; y < height; y += step) {
+    const rowOff = y * width * 4;
+    for (let x = 0; x < width; x += step) {
+      totalSampled++;
+      const idx = rowOff + x * 4;
+      const a = rgba[idx + 3];
+      if (a <= 15) continue;
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      if (r >= 242 && g >= 242 && b >= 242) continue;
+
+      nonWhite++;
+      if (r >= 200 && g >= 70 && g <= 155 && b <= 45) {
+        orange++;
+      } else if (r >= 25 && r <= 110 && g <= 55 && b >= 90 && b <= 195) {
+        purple++;
+      }
+
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC - minC;
+      if (sat <= 16 && r >= 115) {
+        neutralGray++;
+      } else if (sat >= 35) {
+        colorful++;
+      }
+    }
+  }
+
+  if (totalSampled === 0 || nonWhite / totalSampled < 0.015) {
+    return { isPlaceholder: true, reason: 'Imagem praticamente em branco' };
+  }
+
+  const orangeRatio = orange / nonWhite;
+  const purpleRatio = purple / nonWhite;
+  const grayRatio = neutralGray / nonWhite;
+  const colorfulRatio = colorful / nonWhite;
+
+  // Signature 1: Pet Camp "PRODUTO SEM IMAGEM" placeholder (gray pouch + orange label + purple triangle)
+  // Calibrated on real sample: orange ~21%, purple ~3%, gray ~70% (sum ~94%)
+  if (
+    orangeRatio >= 0.08 &&
+    purpleRatio >= 0.01 &&
+    grayRatio >= 0.45 &&
+    orangeRatio + purpleRatio + grayRatio >= 0.8
+  ) {
+    return { isPlaceholder: true, reason: 'Placeholder "PRODUTO SEM IMAGEM" detectado (Pet Camp)' };
+  }
+
+  // Signature 2: Generic monochrome/gray "sem imagem" icon placeholder
+  if (grayRatio >= 0.94 && colorfulRatio <= 0.015 && nonWhite / totalSampled >= 0.08) {
+    return { isPlaceholder: true, reason: 'Placeholder monocromático sem foto detectado' };
+  }
+
+  return { isPlaceholder: false, reason: null };
+}
+
+/**
+ * Wraps an image URL in wsrv.nl CORS-friendly image proxy (always returns Access-Control-Allow-Origin: *).
+ */
+export function buildCorsImageUrl(url) {
+  const clean = String(url || '').replace(/^https?:\/\//i, '');
+  return `https://wsrv.nl/?url=${encodeURIComponent(clean)}&output=jpg&q=92`;
+}
+
+/**
+ * Normalizes a string into lowercase ASCII tokens for fuzzy product-name matching.
+ */
+function tokenizeName(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+}
+
+/**
+ * Computes token overlap score between a user query name and a catalog product title.
+ */
+export function scoreProductNameMatch(queryName, candidateTitle) {
+  const qTokens = tokenizeName(queryName);
+  const cTokens = new Set(tokenizeName(candidateTitle));
+  if (!qTokens.length || !cTokens.size) return 0;
+
+  let hits = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) {
+      hits += 1;
+    } else {
+      // Partial prefix match for abbreviated Excel names (e.g. "FRG" vs "FRANGO", "SLM" vs "SALMAO")
+      for (const ct of cTokens) {
+        if (ct.startsWith(t) && t.length >= 3) {
+          hits += 0.6;
+          break;
+        }
+      }
+    }
+  }
+  return hits / qTokens.length;
+}
+
+/**
+ * Fetches an image URL in the browser, falls back to wsrv.nl on CORS failure,
+ * decodes pixels on an offscreen Canvas to run isPlaceholderImage(), and returns a validated Blob.
+ */
+export async function fetchAndValidateImage(url, options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const skipPixelCheck = options.skipPixelCheck ?? (typeof document === 'undefined');
+
+  if (isPlaceholderUrl(url)) {
+    return { ok: false, reason: 'URL placeholder rejeitada' };
+  }
+
+  const urlsToTry = [url];
+  if (!url.includes('wsrv.nl')) {
+    urlsToTry.push(buildCorsImageUrl(url));
+  }
+
+  let blob = null;
+  let finalUrl = url;
+
+  for (const tryUrl of urlsToTry) {
+    try {
+      const res = await fetchImpl(tryUrl, { mode: 'cors' });
+      if (!res.ok) continue;
+      const b = await res.blob();
+      if (!b || b.size < 1500) continue;
+      if (b.type && !b.type.startsWith('image/') && b.type !== 'application/octet-stream') continue;
+      blob = b;
+      finalUrl = tryUrl;
+      break;
+    } catch {
+      // Try next URL (e.g. wsrv.nl fallback)
+    }
+  }
+
+  if (!blob) {
+    return { ok: false, reason: 'Não foi possível baixar a imagem' };
+  }
+
+  if (skipPixelCheck) {
+    return { ok: true, blob, width: 0, height: 0, url: finalUrl, reason: null };
+  }
+
+  // Decode in browser to check dimensions and reject placeholders visually
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Falha ao decodificar imagem'));
+      i.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    if (natW < 100 || natH < 100) {
+      return { ok: false, reason: `Resolução muito baixa (${natW}×${natH})` };
+    }
+
+    const maxDim = 256;
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    const aw = Math.max(16, Math.round(natW * scale));
+    const ah = Math.max(16, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = aw;
+    canvas.height = ah;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, aw, ah);
+    ctx.drawImage(img, 0, 0, aw, ah);
+    const { data } = ctx.getImageData(0, 0, aw, ah);
+
+    const check = isPlaceholderImage(data, aw, ah, url);
+    if (check.isPlaceholder) {
+      return { ok: false, reason: check.reason, rejectedPlaceholder: true };
+    }
+
+    return { ok: true, blob, width: natW, height: natH, url: finalUrl, reason: null };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'Imagem inválida' };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function fetchJsonSafe(url, fetchImpl) {
+  try {
+    const res = await fetchImpl(url, { mode: 'cors' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Searches Cobasi VTEX public catalog API (CORS-enabled: Access-Control-Allow-Origin: *) by exact EAN.
+ */
+async function searchCobasiByEan(ean, fetchImpl) {
+  const data = await fetchJsonSafe(
+    `https://www.cobasi.com.br/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`,
+    fetchImpl
+  );
+  if (!Array.isArray(data) || data.length === 0) return null;
+
+  // Prefer the exact SKU matching EAN
+  for (const prod of data) {
+    for (const item of prod.items || []) {
+      if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
+        return {
+          source: 'Cobasi (EAN)',
+          title: item.nameComplete || prod.productName || '',
+          candidates: selectBestFrontImage(item.images, ean),
+        };
+      }
+    }
+  }
+  // Fallback to first item of returned product
+  const firstItem = data[0]?.items?.[0];
+  if (firstItem?.images?.length) {
+    return {
+      source: 'Cobasi (EAN)',
+      title: firstItem.nameComplete || data[0].productName || '',
+      candidates: selectBestFrontImage(firstItem.images, ean),
+    };
+  }
+  return null;
+}
+
+/**
+ * Searches Cobasi VTEX public catalog API by product name text.
+ */
+async function searchCobasiByText(productName, fetchImpl) {
+  if (!productName || productName.trim().length < 3) return null;
+  const data = await fetchJsonSafe(
+    `https://www.cobasi.com.br/api/catalog_system/pub/products/search/${encodeURIComponent(productName.trim())}`,
+    fetchImpl
+  );
+  if (!Array.isArray(data) || data.length === 0) return null;
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const prod of data.slice(0, 6)) {
+    for (const item of (prod.items || []).slice(0, 4)) {
+      const title = item.nameComplete || prod.productName || '';
+      const score = scoreProductNameMatch(productName, title);
+      if (score > bestScore && Array.isArray(item.images) && item.images.length > 0) {
+        bestScore = score;
+        best = {
+          source: 'Cobasi (Nome)',
+          title,
+          candidates: selectBestFrontImage(item.images, item.ean || ''),
+        };
+      }
+    }
+  }
+
+  return bestScore >= 0.35 ? best : null;
+}
+
+/**
+ * Searches OpenPetFoodFacts & OpenFoodFacts (both CORS-enabled: Access-Control-Allow-Origin: *).
+ */
+async function searchOpenFactsByEan(ean, fetchImpl) {
+  const endpoints = [
+    { name: 'OpenPetFoodFacts', url: `https://world.openpetfoodfacts.org/api/v0/product/${encodeURIComponent(ean)}.json` },
+    { name: 'OpenFoodFacts', url: `https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(ean)}.json` },
+  ];
+
+  let discoveredName = '';
+  for (const ep of endpoints) {
+    const data = await fetchJsonSafe(ep.url, fetchImpl);
+    if (data && data.status === 1 && data.product) {
+      const p = data.product;
+      if (!discoveredName && (p.product_name_pt || p.product_name)) {
+        discoveredName = p.product_name_pt || p.product_name;
+      }
+      const urls = [p.image_front_url, p.image_url, p.selected_images?.front?.display?.pt, p.selected_images?.front?.display?.en]
+        .filter((u) => typeof u === 'string' && u.length > 0);
+      const candidates = selectBestFrontImage(urls, ean);
+      if (candidates.length > 0) {
+        return { source: ep.name, title: discoveredName, candidates, discoveredName };
+      }
+    }
+  }
+  return { source: null, title: discoveredName, candidates: [], discoveredName };
+}
+
+/**
+ * Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) via CORS JSON wrapper fallback.
+ * Runs only if primary CORS-native catalogs fail or return a placeholder (e.g. Example 4: 7891000332382).
+ */
+async function searchSecondaryVtexByEan(ean, fetchImpl) {
+  const stores = [
+    { name: 'Savegnago (EAN)', base: 'https://www.savegnago.com.br' },
+    { name: 'Bistek (EAN)', base: 'https://www.bistek.com.br' },
+  ];
+
+  for (const store of stores) {
+    const targetUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`;
+    const wrapped = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+      const res = await fetchImpl(wrapped, {
+        mode: 'cors',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) continue;
+      const envelope = await res.json();
+      if (!envelope || typeof envelope.contents !== 'string') continue;
+      const data = JSON.parse(envelope.contents);
+      if (!Array.isArray(data) || data.length === 0) continue;
+
+      for (const prod of data) {
+        for (const item of prod.items || []) {
+          if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
+            return {
+              source: store.name,
+              title: item.nameComplete || prod.productName || '',
+              candidates: selectBestFrontImage(item.images, ean),
+            };
+          }
+        }
+      }
+      const firstItem = data[0]?.items?.[0];
+      if (firstItem?.images?.length) {
+        return {
+          source: store.name,
+          title: firstItem.nameComplete || data[0].productName || '',
+          candidates: selectBestFrontImage(firstItem.images, ean),
+        };
+      }
+    } catch {
+      // Ignore timeout / network errors on secondary fallback
+    }
+  }
+  return null;
+}
+
+/**
+ * Full multi-source search for a single product query ({ ean, targetName, productName }).
+ * Guarantees:
+ * - Always picks front packaging first (selectBestFrontImage)
+ * - Always rejects "PRODUTO SEM IMAGEM" placeholders (isPlaceholderImage)
+ * - Returns File-ready Blob + candidateUrls so user can switch angles in Preview modal
+ */
+export async function searchProductImage(query, options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const ean = cleanText(query.ean || '');
+  const targetName = cleanText(query.targetName || '');
+  let productName = cleanText(query.productName || '');
+
+  const rejectedPlaceholders = [];
+  const baseName = sanitizeFilenamePart(targetName || ean || productName || 'produto');
+
+  const tryCandidates = async (candidates, source, matchedTitle) => {
+    for (let i = 0; i < candidates.length; i++) {
+      const res = await fetchAndValidateImage(candidates[i], options);
+      if (res.ok) {
+        const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
+        return {
+          found: true,
+          blob: res.blob,
+          fileName: `${baseName}${ext}`,
+          width: res.width,
+          height: res.height,
+          source,
+          url: res.url,
+          originalUrl: candidates[i],
+          candidates,
+          candidateIndex: i,
+          matchedTitle: matchedTitle || productName || ean,
+          rejectedPlaceholders,
+          reason: null,
+        };
+      }
+      if (res.rejectedPlaceholder) {
+        rejectedPlaceholders.push({ source, url: candidates[i], reason: res.reason });
+      }
+    }
+    return null;
+  };
+
+  // 1. Cobasi by exact EAN (best quality + multi-angle front selection)
+  if (ean) {
+    const cobasi = await searchCobasiByEan(ean, fetchImpl);
+    if (cobasi?.candidates?.length) {
+      const hit = await tryCandidates(cobasi.candidates, cobasi.source, cobasi.title);
+      if (hit) return hit;
+    }
+
+    // 2. OpenPetFoodFacts & OpenFoodFacts by EAN
+    const openFacts = await searchOpenFactsByEan(ean, fetchImpl);
+    if (openFacts.discoveredName && !productName) {
+      productName = openFacts.discoveredName;
+    }
+    if (openFacts.candidates.length) {
+      const hit = await tryCandidates(openFacts.candidates, openFacts.source, openFacts.title);
+      if (hit) return hit;
+    }
+
+    // 3. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage!)
+    const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
+    const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', productName || ean);
+    if (cosmosHit) return cosmosHit;
+
+    // 4. Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) when Cosmos had 404 or placeholder
+    if (options.enableSecondaryVtex !== false) {
+      const secondary = await searchSecondaryVtexByEan(ean, fetchImpl);
+      if (secondary?.candidates?.length) {
+        const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 5. Cobasi text search by product name (fallback when EAN wasn't indexed or Cosmos returned placeholder)
+  if (productName) {
+    const byText = await searchCobasiByText(productName, fetchImpl);
+    if (byText?.candidates?.length) {
+      const hit = await tryCandidates(byText.candidates, byText.source, byText.title);
+      if (hit) return hit;
+    }
+  }
+
+  return {
+    found: false,
+    blob: null,
+    fileName: `${baseName}.jpg`,
+    width: 0,
+    height: 0,
+    source: null,
+    url: null,
+    originalUrl: null,
+    candidates: [],
+    candidateIndex: -1,
+    matchedTitle: productName || ean,
+    rejectedPlaceholders,
+    reason: rejectedPlaceholders.length
+      ? `Apenas imagem placeholder encontrada (${rejectedPlaceholders[0].reason})`
+      : 'Produto não encontrado nos catálogos consultados',
+  };
+}

@@ -41,6 +41,9 @@ jobs:
       - name: Run IndexedDB persistence and migration tests
         run: node --test tests/idb.test.mjs
 
+      - name: Run e-commerce image cleanup and product fetcher tests
+        run: node --test tests/image-fetcher-and-ecommerce.test.mjs
+
       - name: Run real browser E2E tests (Headless Chrome)
         run: node --test tests/e2e-browser.test.mjs
 
