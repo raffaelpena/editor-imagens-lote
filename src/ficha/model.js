@@ -64,31 +64,197 @@ function expandCommonAbbreviations(desc) {
     .trim();
 }
 
-export function generateInitialFields(erpDescription, manufacturerHint = '', erpLimit = DEFAULT_ERP_NAME_LIMIT) {
-  const raw = cleanText(erpDescription);
-  const manufacturer = cleanText(manufacturerHint) || detectManufacturer(raw);
-  const expanded = expandCommonAbbreviations(raw);
-  const ecommerceName = titleCasePt(expanded);
-  const category = suggestCategory(raw);
-  const wms = classifyWmsRule(raw, manufacturer);
-  const weight = parseWeightInfo(raw);
+function asciiUpper(str) {
+  return cleanText(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+}
 
-  // Nome Curto ERP: versão compacta respeitando o limite configurado
-  const shortBase = raw.toUpperCase().replace(/\s+/g, ' ').trim();
-  const erpShortName = shortBase.length > erpLimit ? shortBase.slice(0, erpLimit).trim() : shortBase;
-
-  // Descrição linear inicial determinística (pronta para edição manual ou futuro enriquecimento na Fase 3)
-  const parts = [];
-  if (ecommerceName) parts.push(`${ecommerceName}${manufacturer ? ` (${manufacturer})` : ''}.`);
-  if (weight.hasWeight) {
-    parts.push(
-      weight.isMultipack
-        ? `Apresentação em embalagem coletiva com ${weight.packCount} unidades de ${weight.unitLabel} (peso total ${weight.totalLabel}).`
-        : `Embalagem de ${weight.unitLabel}.`
-    );
+/**
+ * Extrai o sufixo de peso/fardo preservado obrigatoriamente no final do Nome Curto ERP
+ * (ex.: "5X2,5KG", "10X1KG", "15X85G", "15KG+3KG", "10,1KG", "850G").
+ */
+export function extractErpWeightSuffix(erpDesc) {
+  const s = asciiUpper(erpDesc);
+  const mMulti = s.match(/\b(\d{1,3})\s*[X×]\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L)\b/);
+  if (mMulti) {
+    const unit = mMulti[3] === 'GR' ? 'G' : mMulti[3];
+    return `${mMulti[1]}X${mMulti[2].replace('.', ',')}${unit}`;
   }
-  parts.push(`Categoria: ${category}.`);
-  const linearDescription = parts.join(' ');
+  const mPromo = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G)?\s*\+\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G)\b/);
+  if (mPromo) {
+    const u1 = (mPromo[2] || mPromo[4]) === 'GR' ? 'G' : (mPromo[2] || mPromo[4]);
+    const u2 = mPromo[4] === 'GR' ? 'G' : mPromo[4];
+    return `${mPromo[1].replace('.', ',')}${u1}+${mPromo[3].replace('.', ',')}${u2}`;
+  }
+  const mSimple = s.match(/\b(\d+(?:[.,]\d+)?)\s*(KG|GR|G|ML|LT|L)\b/);
+  if (mSimple) {
+    const unit = mSimple[2] === 'GR' ? 'G' : mSimple[2];
+    return `${mSimple[1].replace('.', ',')}${unit}`;
+  }
+  return '';
+}
+
+const ERP_STOPWORDS = new Set([
+  'RACAO', 'RACOES', 'SECA', 'UMIDA', 'UMIDO', 'ALIMENTO', 'COMPLETO', 'PARA',
+  'DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'COM', 'AO', 'A', 'O', 'SABOR',
+  'EMBALAGEM', 'PACOTE', 'FARDO', 'CAIXA', 'DISPLAY', 'PORTE', 'PORTES',
+  'RACAS', 'RACA', 'CORE', 'MICRBM', 'MICROBIOMA', 'EQUILIBRADO', 'EQL',
+  'DEFENSE', 'PLUS', 'FORMULA', 'ESPECIAL', 'PREMIUM', 'SUPER',
+]);
+
+const ERP_COMPACT_MAP = [
+  [/\bMINIS?\s+E?\s*PEQUENOS?\b/g, 'MNPQ'],
+  [/\bMEDIOS?\s+E?\s*GRANDES?\b/g, 'MDGD'],
+  [/\bTODOS\s+OS\s+TAMANHOS\b/g, 'TDTM'],
+  [/\bFILHOTES?\b/g, 'FILH'],
+  [/\bADULTOS?\b/g, 'AD'],
+  [/\bCASTRADOS?\b/g, 'CAST'],
+  [/\bESTERILIZADOS?\b/g, 'CAST'],
+  [/\bFRANGO\b/g, 'FRG'],
+  [/\bCARNE\b/g, 'CAR'],
+  [/\bSALMAO\b/g, 'SLM'],
+  [/\bCORDEIRO\b/g, 'CORD'],
+  [/\bARROZ\b/g, 'ARZ'],
+  [/\bPEIXE\b/g, 'PEX'],
+  [/\bSACHE\b/g, 'SCH'],
+  [/\bCAES\b/g, 'CAO'],
+  [/\bGATOS\b/g, 'GATO'],
+];
+
+/**
+ * Gera um Nome Curto para ERP respeitando `maxChars` SEM NUNCA cortar o peso/fardo no final.
+ * Preserva obrigatoriamente o sufixo de peso/embalagem (ex.: 5X2,5KG, 10,1KG, 15X85G)
+ * e abrevia/encurta apenas o miolo (marca + linha + sabor/porte).
+ */
+export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_ERP_NAME_LIMIT) {
+  const limit = Math.max(12, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
+  const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
+
+  // Remove tokens de peso/fardo do miolo para não duplicar
+  const stripWeights = (txt) =>
+    asciiUpper(txt)
+      .replace(/\b\d{1,3}\s*[X×]\s*\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
+      .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G)?\s*\+\s*\d+(?:[.,]\d+)?\s*(KG|GR|G)\b/g, ' ')
+      .replace(/\b\d+(?:[.,]\d+)?\s*(KG|GR|G|ML|LT|L)\b/g, ' ')
+      .replace(/[()®™/&,+.-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  let core = stripWeights(sourceText || erpDesc);
+  if (!core) core = stripWeights(erpDesc);
+
+  const joinWithWeight = (c) => {
+    const cleanCore = c.replace(/\s+/g, ' ').trim();
+    if (!weightSuffix) return cleanCore.slice(0, limit).trim();
+    if (!cleanCore) return weightSuffix.slice(0, limit);
+    return `${cleanCore} ${weightSuffix}`;
+  };
+
+  // Se já couber direto (com palavras completas), retorna direto!
+  let candidate = joinWithWeight(core);
+  if (candidate.length <= limit) return candidate;
+
+  // Passo 1: remover palavras de enchimento (RACAO, SECA, PARA, SABOR, etc.)
+  const tokens1 = core.split(' ').filter((t) => t && !ERP_STOPWORDS.has(t));
+  core = tokens1.join(' ');
+  candidate = joinWithWeight(core);
+  if (candidate.length <= limit) return candidate;
+
+  // Passo 2: aplicar abreviações padrão pet no miolo
+  for (const [re, repl] of ERP_COMPACT_MAP) {
+    core = core.replace(re, repl);
+    candidate = joinWithWeight(core);
+    if (candidate.length <= limit) return candidate;
+  }
+
+  // Passo 3: encaixar o máximo de tokens inteiros no orçamento restante (sem cortar o sufixo de peso!)
+  const budget = weightSuffix ? Math.max(4, limit - weightSuffix.length - 1) : limit;
+  const words = core.split(' ').filter(Boolean);
+  const picked = [];
+  for (const w of words) {
+    const next = picked.length ? `${picked.join(' ')} ${w}` : w;
+    if (next.length <= budget) {
+      picked.push(w);
+    }
+  }
+  const finalCore = picked.length ? picked.join(' ') : core.slice(0, budget).trim();
+  return joinWithWeight(finalCore).slice(0, limit).trim();
+}
+
+/**
+ * Formata o Nome Padrão E-commerce a partir do título oficial (grounding) + fardo/caixa do ERP.
+ */
+export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
+  const base = cleanText(officialTitle);
+  if (!base) return titleCasePt(expandCommonAbbreviations(erpDesc));
+  const w = parseWeightInfo(erpDesc);
+  if (w.isMultipack && !/\((fardo|caixa|display)/i.test(base)) {
+    const isSmallPack = w.unitGrams <= 150 || /sache|pate|lata|petisco/i.test(erpDesc);
+    const packLabel = isSmallPack ? 'Caixa' : 'Fardo';
+    const unitFmt = w.unitLabel.replace(/(kg|g)$/i, ' $1');
+    return `${base} (${packLabel} ${w.packCount}x${unitFmt})`;
+  }
+  return base;
+}
+
+/**
+ * Monta uma descrição linear corrida (1 único parágrafo, sem bullets, sem "Categoria: ...")
+ * usando os metadados reais de grounding quando disponíveis.
+ */
+export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, grounding = null) {
+  const w = parseWeightInfo(erpDesc);
+  const cleanName = cleanText(ecommerceName);
+  const parts = [];
+
+  if (cleanName) {
+    const weightPhrase = w.hasWeight
+      ? w.isMultipack
+        ? `em embalagem coletiva com ${w.packCount} unidades de ${w.unitLabel} (peso total ${w.totalLabel})`
+        : `em embalagem de ${w.unitLabel}`
+      : '';
+    parts.push(`${cleanName}${weightPhrase ? ` ${weightPhrase}` : ''}.`);
+  }
+
+  if (grounding?.description) {
+    // Pega as primeiras 2 frases limpas da descrição real da loja/fabricante (sem inventar dados)
+    const sentences = cleanText(grounding.description)
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 25 && !/^(compre|aproveite|confira|frete|entrega)/i.test(s));
+    if (sentences.length > 0) {
+      parts.push(sentences.slice(0, 2).join(' '));
+    }
+  } else if (grounding?.attributes && Object.keys(grounding.attributes).length > 0) {
+    const attrSummary = Object.entries(grounding.attributes)
+      .slice(0, 4)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('; ');
+    if (attrSummary) parts.push(`Especificações: ${attrSummary}.`);
+  }
+
+  return parts
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\.\s*\./g, '.')
+    .trim();
+}
+
+export function generateInitialFields(erpDescription, manufacturerHint = '', erpLimit = DEFAULT_ERP_NAME_LIMIT, grounding = null) {
+  const raw = cleanText(erpDescription);
+  const officialTitle = cleanText(grounding?.officialTitle || '');
+  const brand = cleanText(grounding?.brand || '') || cleanText(manufacturerHint) || detectManufacturer(raw);
+
+  const ecommerceName = officialTitle
+    ? buildEcommerceNameFromGrounding(officialTitle, raw)
+    : titleCasePt(expandCommonAbbreviations(raw));
+
+  const manufacturer = officialTitle || brand;
+  const category = suggestCategory(`${officialTitle} ${raw}`);
+  const wms = classifyWmsRule(raw, brand);
+  const erpShortName = formatErpShortName(officialTitle || expandCommonAbbreviations(raw), raw, erpLimit);
+  const linearDescription = buildLinearDescription(ecommerceName, manufacturer, raw, grounding);
 
   return {
     ecommerceName,
@@ -100,6 +266,28 @@ export function generateInitialFields(erpDescription, manufacturerHint = '', erp
     wmsTone: wms.tone,
     wmsReason: wms.reason,
   };
+}
+
+/**
+ * Aplica metadados reais (grounding) ou retorno de IA a um item respeitando campos editados manualmente (lockedFields).
+ */
+export function applyFieldsToItem(item, nextFields, erpLimit = DEFAULT_ERP_NAME_LIMIT, { respectLocks = true } = {}) {
+  const locks = item.lockedFields || {};
+  const updatable = ['ecommerceName', 'manufacturer', 'erpShortName', 'category', 'linearDescription'];
+  for (const key of updatable) {
+    if (respectLocks && locks[key]) continue;
+    if (typeof nextFields[key] === 'string' && nextFields[key].trim()) {
+      item[key] = key === 'erpShortName'
+        ? formatErpShortName(nextFields[key], item.erpDescription, erpLimit)
+        : nextFields[key].trim();
+    }
+  }
+  // WMS permanece 100% determinístico!
+  const wms = classifyWmsRule(item.erpDescription, item.manufacturer);
+  item.wmsRule = wms.rule;
+  item.wmsTone = wms.tone;
+  item.wmsReason = wms.reason;
+  return item;
 }
 
 /**
@@ -179,6 +367,9 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
     photoCompatDetails: [],
     photoCandidates: [],
     photoCandidateIndex: 0,
+    grounding: null,
+    aiConflictAlert: '',
+    lockedFields: {},
     sentToEditor: false,
     updatedAt: new Date().toISOString(),
   };
@@ -187,7 +378,8 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
 export function getItemOverallStatus(item, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
   const overLimit = (item.erpShortName || '').length > erpLimit;
   const hasPhotoAlert = item.photoStatus === 'mismatch' || item.photoStatus === 'check' || item.photoStatus === 'not_found';
-  if (overLimit || hasPhotoAlert) return 'alert';
+  const hasConflictAlert = Boolean(item.aiConflictAlert);
+  if (overLimit || hasPhotoAlert || hasConflictAlert) return 'alert';
   const hasTexts = Boolean(item.ecommerceName && item.erpShortName && item.category && item.linearDescription);
   if (hasTexts && item.photoStatus === 'ok') return 'ready';
   return 'pending';

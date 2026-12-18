@@ -427,6 +427,41 @@ async function fetchJsonSafe(url, fetchImpl) {
   }
 }
 
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(?:p|div|li|h[1-6])>/gi, '. ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .replace(/\.\s*\./g, '.')
+    .trim();
+}
+
+function extractVtexGrounding(prod, item) {
+  const attributes = {};
+  const specKeys = Array.isArray(prod?.allSpecifications) ? prod.allSpecifications : [];
+  for (const key of specKeys) {
+    const val = prod?.[key];
+    if (Array.isArray(val) && val.length > 0) {
+      const joined = val.map((v) => stripHtml(v)).filter(Boolean).join(', ');
+      if (joined) attributes[key] = joined.slice(0, 300);
+    }
+  }
+  const rawDesc = prod?.description || prod?.metaTagDescription || '';
+  return {
+    officialTitle: cleanText(item?.nameComplete || prod?.productTitle || prod?.productName || ''),
+    brand: cleanText(prod?.brand || ''),
+    description: stripHtml(rawDesc).slice(0, 1800),
+    attributes,
+  };
+}
+
 /**
  * Searches Cobasi VTEX public catalog API (CORS-enabled: Access-Control-Allow-Origin: *) by exact EAN.
  */
@@ -445,6 +480,7 @@ async function searchCobasiByEan(ean, fetchImpl) {
           source: 'Cobasi (EAN)',
           title: item.nameComplete || prod.productName || '',
           candidates: selectBestFrontImage(item.images, ean),
+          grounding: extractVtexGrounding(prod, item),
         };
       }
     }
@@ -456,6 +492,7 @@ async function searchCobasiByEan(ean, fetchImpl) {
       source: 'Cobasi (EAN)',
       title: firstItem.nameComplete || data[0].productName || '',
       candidates: selectBestFrontImage(firstItem.images, ean),
+      grounding: extractVtexGrounding(data[0], firstItem),
     };
   }
   return null;
@@ -485,6 +522,7 @@ async function searchCobasiByText(productName, fetchImpl) {
           source: 'Cobasi (Nome)',
           title,
           candidates: selectBestFrontImage(item.images, item.ean || ''),
+          grounding: extractVtexGrounding(prod, item),
         };
       }
     }
@@ -503,22 +541,36 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
   ];
 
   let discoveredName = '';
+  let discoveredGrounding = null;
   for (const ep of endpoints) {
     const data = await fetchJsonSafe(ep.url, fetchImpl);
     if (data && data.status === 1 && data.product) {
       const p = data.product;
-      if (!discoveredName && (p.product_name_pt || p.product_name)) {
-        discoveredName = p.product_name_pt || p.product_name;
+      const title = cleanText(p.product_name_pt || p.product_name || '');
+      if (!discoveredName && title) {
+        discoveredName = title;
+      }
+      const grounding = {
+        officialTitle: title,
+        brand: cleanText(p.brands || ''),
+        description: cleanText(p.generic_name_pt || p.ingredients_text_pt || p.ingredients_text || '').slice(0, 1200),
+        attributes: {
+          ...(p.quantity ? { Quantidade: cleanText(p.quantity) } : {}),
+          ...(p.categories ? { Categorias: cleanText(p.categories).slice(0, 250) } : {}),
+        },
+      };
+      if (!discoveredGrounding && (grounding.officialTitle || grounding.brand)) {
+        discoveredGrounding = grounding;
       }
       const urls = [p.image_front_url, p.image_url, p.selected_images?.front?.display?.pt, p.selected_images?.front?.display?.en]
         .filter((u) => typeof u === 'string' && u.length > 0);
       const candidates = selectBestFrontImage(urls, ean);
       if (candidates.length > 0) {
-        return { source: ep.name, title: discoveredName, candidates, discoveredName };
+        return { source: ep.name, title: discoveredName, candidates, discoveredName, grounding };
       }
     }
   }
-  return { source: null, title: discoveredName, candidates: [], discoveredName };
+  return { source: null, title: discoveredName, candidates: [], discoveredName, grounding: discoveredGrounding };
 }
 
 /**
@@ -555,6 +607,7 @@ async function searchSecondaryVtexByEan(ean, fetchImpl) {
               source: store.name,
               title: item.nameComplete || prod.productName || '',
               candidates: selectBestFrontImage(item.images, ean),
+              grounding: extractVtexGrounding(prod, item),
             };
           }
         }
@@ -565,6 +618,7 @@ async function searchSecondaryVtexByEan(ean, fetchImpl) {
           source: store.name,
           title: firstItem.nameComplete || data[0].productName || '',
           candidates: selectBestFrontImage(firstItem.images, ean),
+          grounding: extractVtexGrounding(data[0], firstItem),
         };
       }
     } catch {
@@ -591,6 +645,7 @@ export async function searchProductImage(query, options = {}) {
   const rejectedPlaceholders = [];
   const baseName = sanitizeFilenamePart(targetName || ean || productName || 'produto');
   let bestLowResFallback = null;
+  let capturedGrounding = null;
 
   const isHighRes = (hit) => {
     const maxDim = Math.max(hit.width || 0, hit.height || 0);
@@ -610,7 +665,8 @@ export async function searchProductImage(query, options = {}) {
     }
   };
 
-  const tryCandidates = async (candidates, source, matchedTitle) => {
+  const tryCandidates = async (candidates, source, matchedTitle, grounding = null) => {
+    if (grounding && !capturedGrounding) capturedGrounding = grounding;
     let localFallback = null;
     for (let i = 0; i < candidates.length; i++) {
       const res = await fetchAndValidateImage(candidates[i], options);
@@ -629,6 +685,7 @@ export async function searchProductImage(query, options = {}) {
           candidates,
           candidateIndex: i,
           matchedTitle: matchedTitle || productName || ean,
+          grounding: grounding || capturedGrounding,
           rejectedPlaceholders,
           reason: null,
         };
@@ -648,30 +705,33 @@ export async function searchProductImage(query, options = {}) {
   if (ean) {
     const cobasi = await searchCobasiByEan(ean, fetchImpl);
     if (cobasi?.candidates?.length) {
-      const hit = await tryCandidates(cobasi.candidates, cobasi.source, cobasi.title);
+      const hit = await tryCandidates(cobasi.candidates, cobasi.source, cobasi.title, cobasi.grounding);
       if (hit) return hit;
     }
 
     // 2. OpenPetFoodFacts & OpenFoodFacts by EAN
     const openFacts = await searchOpenFactsByEan(ean, fetchImpl);
+    if (openFacts.grounding && !capturedGrounding) {
+      capturedGrounding = openFacts.grounding;
+    }
     if (openFacts.discoveredName && !productName) {
       productName = openFacts.discoveredName;
     }
     if (openFacts.candidates.length) {
-      const hit = await tryCandidates(openFacts.candidates, openFacts.source, openFacts.title);
+      const hit = await tryCandidates(openFacts.candidates, openFacts.source, openFacts.title, openFacts.grounding);
       if (hit) return hit;
     }
 
     // 3. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
-    const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', productName || ean);
+    const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', productName || ean, capturedGrounding);
     if (cosmosHit) return cosmosHit;
 
     // 4. Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) when Cosmos had 404, placeholder, or low resolution
     if (options.enableSecondaryVtex !== false) {
       const secondary = await searchSecondaryVtexByEan(ean, fetchImpl);
       if (secondary?.candidates?.length) {
-        const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title);
+        const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title, secondary.grounding);
         if (hit) return hit;
       }
     }
@@ -681,7 +741,7 @@ export async function searchProductImage(query, options = {}) {
   if (productName) {
     const byText = await searchCobasiByText(productName, fetchImpl);
     if (byText?.candidates?.length) {
-      const hit = await tryCandidates(byText.candidates, byText.source, byText.title);
+      const hit = await tryCandidates(byText.candidates, byText.source, byText.title, byText.grounding);
       if (hit) return hit;
     }
   }
@@ -704,6 +764,7 @@ export async function searchProductImage(query, options = {}) {
     candidates: [],
     candidateIndex: -1,
     matchedTitle: productName || ean,
+    grounding: capturedGrounding,
     rejectedPlaceholders,
     reason: rejectedPlaceholders.length
       ? `Apenas imagem placeholder encontrada (${rejectedPlaceholders[0].reason})`

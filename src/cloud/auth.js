@@ -161,5 +161,6 @@ export function createAuth(config, request = fetch) {
       if (token) await send('/auth/v1/logout?scope=local', {}, token);
     },
     expire() { invalidate(); },
+    getAccessToken: () => (session && Date.now() < session.expiresAt ? session.access_token : null),
   };
 }

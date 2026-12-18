@@ -7,9 +7,14 @@ import {
   DEFAULT_ERP_NAME_LIMIT,
   parseBatchFichaLines,
   createFichaItem,
+  formatErpShortName,
+  buildEcommerceNameFromGrounding,
+  applyFieldsToItem,
+  generateInitialFields,
   getItemOverallStatus,
   buildFichaCsv,
 } from '../src/ficha/model.js';
+import { validateProxyImageUrl } from '../src/ficha/ssrf-guard.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
 import { buildTargetPhotoFilename, buildGoogleImagesUrl } from '../src/ficha/service.js';
 
@@ -190,4 +195,91 @@ test('createFichaStorage falls back cleanly to memory and strips session-only fi
 
   await store.setSetting('erpLimit', 40);
   assert.equal(await store.getSetting('erpLimit', 30), 40);
+});
+
+test('formatErpShortName always preserves weight/multipack suffix within maxChars limit', () => {
+  const one = formatErpShortName(
+    'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
+    'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
+    30
+  );
+  assert.ok(one.length <= 30, `Expected <=30 chars, got "${one}" (${one.length})`);
+  assert.ok(one.endsWith('5X2,5KG'), `Expected weight suffix 5X2,5KG preserved, got "${one}"`);
+
+  const cat = formatErpShortName(
+    'Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg',
+    'CAT CHOW ADULTO PEIXE 10,1KG',
+    30
+  );
+  assert.ok(cat.length <= 30);
+  assert.ok(cat.endsWith('10,1KG'), `Got "${cat}"`);
+
+  const sache = formatErpShortName(
+    'Ração Úmida Friskies Filhotes Peixe Branco ao Molho 85g',
+    'FRISKIES SACHE FILH PEIXE BRANCO/MOLHO 15X85GR',
+    30
+  );
+  assert.ok(sache.length <= 30);
+  assert.ok(sache.endsWith('15X85G'), `Got "${sache}"`);
+
+  const promo = formatErpShortName(
+    'Ração Kanina Carne e Cereais 15kg + 3kg Grátis',
+    'KANINA CARNE/CEREAIS 15KG+3KG',
+    30
+  );
+  assert.ok(promo.length <= 30);
+  assert.ok(promo.endsWith('15KG+3KG'), `Got "${promo}"`);
+});
+
+test('grounding upgrades ecommerceName with Fardo/Caixa and applyFieldsToItem respects lockedFields', () => {
+  const grounding = {
+    officialTitle: 'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
+    brand: 'Purina',
+    description: 'Alimento completo com carne de frango como primeiro ingrediente e prebiótico natural. Promove saúde intestinal e alta digestibilidade.',
+    attributes: { Porte: 'Mini e Pequeno', Idade: 'Adulto' },
+  };
+
+  const ecomName = buildEcommerceNameFromGrounding(
+    grounding.officialTitle,
+    'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG'
+  );
+  assert.match(ecomName, /\(Fardo 5x2,5 kg\)$/);
+
+  const item = createFichaItem({
+    codSig: '130568-9',
+    gtin: '7891000481028',
+    erpDescription: 'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
+  });
+  item.ecommerceName = 'Meu Nome Editado Manualmente';
+  item.lockedFields = { ecommerceName: true };
+
+  const upgraded = generateInitialFields(item.erpDescription, item.manufacturer, 30, grounding);
+  applyFieldsToItem(item, upgraded, 30, { respectLocks: true });
+
+  assert.equal(item.ecommerceName, 'Meu Nome Editado Manualmente', 'locked field must not be overwritten');
+  assert.equal(item.manufacturer, grounding.officialTitle);
+  assert.ok(item.erpShortName.endsWith('5X2,5KG'));
+  assert.match(item.linearDescription, /carne de frango/i);
+  assert.equal(item.wmsRule, 'Fardos/Pct');
+});
+
+test('validateProxyImageUrl enforces strict anti-SSRF rules and allowlist', () => {
+  // Allowed official hosts & VTEX wildcard suffixes
+  assert.equal(validateProxyImageUrl('https://cobasi.vteximg.com.br/arquivos/ids/1/foto.webp').ok, true);
+  assert.equal(validateProxyImageUrl('https://savegnagoio.vteximg.com.br/arquivos/ids/2/foto.jpg').ok, true);
+  assert.equal(validateProxyImageUrl('https://petlove.vtexassets.com/arquivos/ids/3/foto.png').ok, true);
+  assert.equal(validateProxyImageUrl('https://images.petz.com.br/fotos/1.jpg').ok, true);
+  assert.equal(validateProxyImageUrl('https://cdn-cosmos.bluesoft.com.br/products/7891000481028').ok, true);
+  assert.equal(validateProxyImageUrl('https://http2.mlstatic.com/D_NQ_NP_123.jpg').ok, true);
+
+  // Blocked SSRF / non-HTTPS / private IPs / unknown domains
+  assert.equal(validateProxyImageUrl('http://cobasi.vteximg.com.br/foto.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://127.0.0.1/secret').ok, false);
+  assert.equal(validateProxyImageUrl('https://169.254.169.254/latest/meta-data/').ok, false);
+  assert.equal(validateProxyImageUrl('https://10.0.0.1/internal.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://192.168.1.10/img.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://localhost:8080/a.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://[::1]/a.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://user:pass@cobasi.vteximg.com.br/a.jpg').ok, false);
+  assert.equal(validateProxyImageUrl('https://evil.example.com/a.jpg').ok, false);
 });

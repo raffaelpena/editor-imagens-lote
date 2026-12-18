@@ -1660,6 +1660,14 @@ input[type="color"] {
   color: var(--danger);
 }
 
+.ficha-conflict-banner {
+  padding: 8px 14px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-bottom: 1px solid #fecaca;
+  font-size: 0.78rem;
+}
+
 .hidden { display: none !important; }
 
 #offlineStatus {

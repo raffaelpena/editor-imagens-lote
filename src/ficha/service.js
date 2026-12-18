@@ -1,5 +1,6 @@
 // Serviço de busca de fotos reais, conferência de peso/variante e preparo de arquivo <COD_SIG>.jpg para o Editor em Lote
 
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../cloud/config.js';
 import { sanitizeFilenamePart } from '../core/rules.js';
 import {
   searchProductImage,
@@ -7,6 +8,7 @@ import {
   isLowResolution,
 } from '../core/image-fetcher.js';
 import { checkPhotoCompatibility } from './wms-rules.js';
+import { validateProxyImageUrl } from './ssrf-guard.js';
 
 /**
  * Monta o nome de arquivo padrão para envio ao Editor em Lote: <COD_SIG>.jpg (ou <GTIN>.jpg se não houver COD SIG).
@@ -52,6 +54,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
       photoCompatDetails: [],
       photoCandidates: [],
       photoCandidateIndex: 0,
+      grounding: res.grounding || null,
       file: null,
     };
   }
@@ -82,12 +85,43 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     photoCompatDetails: details,
     photoCandidates: res.candidates || [],
     photoCandidateIndex: res.candidateIndex ?? 0,
+    grounding: res.grounding || null,
     file,
   };
 }
 
 /**
- * Carrega uma foto a partir de URL colada manualmente (com fallback CORS via wsrv.nl)
+ * Fallback CORS via Supabase Edge Function (proxy-image com validação anti-SSRF).
+ */
+export async function fetchImageViaEdgeProxy(rawUrl, accessToken, fetchImpl = globalThis.fetch) {
+  if (!accessToken) return { ok: false, reason: 'Sessão não autenticada para proxy.' };
+  const check = validateProxyImageUrl(rawUrl);
+  if (!check.ok) return { ok: false, reason: check.reason };
+
+  try {
+    const res = await fetchImpl(`${SUPABASE_URL}/functions/v1/ecommerce-enrich`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'proxy-image', url: check.url }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      return { ok: false, reason: err?.error || `Proxy HTTP ${res.status}` };
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size < 1500) return { ok: false, reason: 'Imagem inválida retornada pelo proxy.' };
+    return { ok: true, blob, width: 0, height: 0, url: check.url };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'Falha no proxy de imagem.' };
+  }
+}
+
+/**
+ * Carrega uma foto a partir de URL colada manualmente (com fallback CORS via wsrv.nl e Edge Function proxy-image)
  * e gera um File pronto para enviar ao Editor em Lote.
  */
 export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
@@ -95,7 +129,10 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
   if (!/^https?:\/\//i.test(url)) {
     throw new Error('Informe uma URL válida começando com http:// ou https://');
   }
-  const res = await fetchAndValidateImage(url, options);
+  let res = await fetchAndValidateImage(url, options);
+  if ((!res.ok || !res.blob) && options.accessToken) {
+    res = await fetchImageViaEdgeProxy(url, options.accessToken, options.fetchImpl);
+  }
   if (!res.ok || !res.blob) {
     throw new Error(res.reason || 'Não foi possível baixar a imagem desta URL.');
   }
@@ -114,6 +151,42 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
     photoCompatDetails: compat.details,
     file,
   };
+}
+
+/**
+ * Envia um bloco de até 10 itens para a Edge Function ecommerce-enrich (Gemini Structured Outputs).
+ */
+export async function enrichBatchWithAi(batchItems, { erpLimit = 30, accessToken, fetchImpl = globalThis.fetch } = {}) {
+  if (!accessToken) {
+    throw new Error('AUTH_REQUIRED');
+  }
+  const payload = {
+    action: 'enrich',
+    items: batchItems.slice(0, 10).map((it) => ({
+      codSig: it.codSig || it.id,
+      gtin: it.gtin || '',
+      erpDesc: it.erpDescription || '',
+      erpMaxChars: erpLimit,
+      wmsRule: it.wmsRule || '',
+      grounding: it.grounding || null,
+    })),
+  };
+
+  const res = await fetchImpl(`${SUPABASE_URL}/functions/v1/ecommerce-enrich`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.error || `Erro na Edge Function (HTTP ${res.status}).`);
+  }
+  return Array.isArray(json?.items) ? json.items : [];
 }
 
 /**

@@ -1871,15 +1871,16 @@ const catalog = setupCatalog({
   addFiles, download: triggerBlobDownload, versions: processedVersions, originals: originalVersions,
 });
 
+const account = setupAccount(setActiveView);
+
 setupFichaEcommerce({
   navigate: setActiveView,
   notify: showToast,
   addFiles,
   download: triggerBlobDownload,
   listCatalogProducts: () => catalog.listProducts(),
+  getAccessToken: () => account?.getAccessToken?.() || null,
 });
-
-setupAccount(setActiveView);
 initApp();
 
 async function registerOfflineEditor() {

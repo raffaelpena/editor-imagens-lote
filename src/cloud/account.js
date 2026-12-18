@@ -632,4 +632,8 @@ export function setupAccount(navigate) {
       reset('Sessão removida desta aba. Não foi possível confirmar a saída no servidor.');
     } finally { leave.disabled = false; }
   };
+
+  return {
+    getAccessToken: () => auth.getAccessToken(),
+  };
 }

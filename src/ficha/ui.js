@@ -9,6 +9,8 @@ import {
   DEFAULT_ERP_NAME_LIMIT,
   parseBatchFichaLines,
   createFichaItem,
+  generateInitialFields,
+  applyFieldsToItem,
   getItemOverallStatus,
   buildFichaCsv,
 } from './model.js';
@@ -18,10 +20,12 @@ import {
   buildTargetPhotoFilename,
   findOfficialPhotoForItem,
   loadPhotoFromManualUrl,
+  fetchImageViaEdgeProxy,
+  enrichBatchWithAi,
   wrapManualFileForItem,
 } from './service.js';
 
-export function setupFichaEcommerce({ navigate, notify, addFiles, download, listCatalogProducts }) {
+export function setupFichaEcommerce({ navigate, notify, addFiles, download, listCatalogProducts, getAccessToken }) {
   const view = document.getElementById('viewFicha');
   const navBtn = document.getElementById('navFicha');
   if (!view || !navBtn) return { refresh: () => {} };
@@ -131,6 +135,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-toolbar-right">
             <input type="text" id="fichaSearchInput" class="search-input" placeholder="Filtrar por SIG, GTIN ou nome..." />
             <button type="button" class="btn btn-primary btn-sm" id="fichaBtnSearchAll">Buscar fotos faltantes</button>
+            <button type="button" class="btn btn-primary btn-sm" id="fichaBtnEnrichAll" title="Enriquece textos e categorias em lotes de até 10 itens via Gemini (requer login em Conta e equipe)">Enriquecer lote com IA</button>
             <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnSendAll">Enviar fotos p/ Editor</button>
             <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnExportCsv">Exportar CSV</button>
             <button type="button" class="btn btn-danger-ghost btn-sm" id="fichaBtnClear">Limpar</button>
@@ -172,6 +177,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     cntAlert: q('fichaCntAlert'),
     searchInput: q('fichaSearchInput'),
     btnSearchAll: q('fichaBtnSearchAll'),
+    btnEnrichAll: q('fichaBtnEnrichAll'),
     btnSendAll: q('fichaBtnSendAll'),
     btnExportCsv: q('fichaBtnExportCsv'),
     btnClear: q('fichaBtnClear'),
@@ -281,9 +287,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-card-badges">
             <span class="badge ${wmsClass}" title="${escapeHtml(item.wmsReason || '')}">WMS: ${escapeHtml(item.wmsRule)}</span>
             ${item.sentToEditor ? '<span class="badge badge-green">No Editor ✓</span>' : ''}
+            <button type="button" class="btn btn-secondary btn-xs" data-action="enrich-ai" title="Gerar textos e categoria com IA usando grounding real">Gerar com IA</button>
             <button type="button" class="btn btn-danger-ghost btn-xs" data-action="remove" title="Remover item">Remover</button>
           </div>
         </div>
+
+        ${item.aiConflictAlert ? `<div class="ficha-conflict-banner"><strong>Conflito detectado pela IA:</strong> ${escapeHtml(item.aiConflictAlert)}</div>` : ''}
 
         <div class="ficha-card-body">
           <!-- Coluna Foto + Fallback -->
@@ -403,6 +412,11 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoCompatDetails = res.photoCompatDetails;
       item.photoCandidates = res.photoCandidates;
       item.photoCandidateIndex = res.photoCandidateIndex;
+      if (res.grounding) {
+        item.grounding = res.grounding;
+        const upgraded = generateInitialFields(item.erpDescription, item.manufacturer, erpLimit, res.grounding);
+        applyFieldsToItem(item, upgraded, erpLimit, { respectLocks: true });
+      }
       if (res.file) setSessionPhoto(item.id, res.file);
       await saveItem(item);
     } catch {
@@ -417,7 +431,11 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     let file = sessionPhotos.get(item.id)?.file || null;
     if (!file && item.photoUrl) {
       // Se o usuário recarregou a página (F5) e só havia URL salva no IndexedDB, rebaixa o blob na hora
-      const res = await fetchAndValidateImage(item.photoUrl);
+      let res = await fetchAndValidateImage(item.photoUrl);
+      const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
+      if ((!res.ok || !res.blob) && token) {
+        res = await fetchImageViaEdgeProxy(item.photoUrl, token);
+      }
       if (res.ok && res.blob) {
         const fname = buildTargetPhotoFilename(item, res.blob.type || 'image/jpeg');
         file = new File([res.blob], fname, { type: res.blob.type || 'image/jpeg' });
@@ -562,6 +580,76 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     }
   });
 
+  async function enrichItemsWithAiFlow(targetItems) {
+    const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
+    if (!token) {
+      notify('Para enriquecer textos com IA, faça login em "Conta e equipe". O fluxo local continua funcionando normalmente.', 'warning');
+      return;
+    }
+    if (!targetItems.length) return;
+
+    isSearchingBatch = true;
+    cancelBatch = false;
+    dom.btnEnrichAll.textContent = 'Parar IA';
+    dom.progressWrap.classList.remove('hidden');
+
+    let updated = 0;
+    try {
+      const chunkSize = 10;
+      for (let start = 0; start < targetItems.length; start += chunkSize) {
+        if (cancelBatch) break;
+        const chunk = targetItems.slice(start, start + chunkSize);
+        dom.progressLabel.textContent = `Enriquecendo com IA (${Math.min(start + chunk.length, targetItems.length)}/${targetItems.length})...`;
+
+        const results = await enrichBatchWithAi(chunk, { erpLimit, accessToken: token });
+        for (const r of results) {
+          const match = chunk.find((it) => (it.codSig || it.id) === r.codSig) || null;
+          if (!match) continue;
+          applyFieldsToItem(
+            match,
+            {
+              ecommerceName: r.nome_ecommerce,
+              manufacturer: r.nome_fabricante,
+              erpShortName: r.nome_erp,
+              category: r.categoria,
+              linearDescription: r.descricao_linear,
+            },
+            erpLimit,
+            { respectLocks: true }
+          );
+          match.aiConflictAlert = r.alerta_conflito || '';
+          await saveItem(match);
+          updated++;
+        }
+
+        const pct = Math.round((Math.min(start + chunk.length, targetItems.length) / targetItems.length) * 100);
+        dom.progressFill.style.width = `${pct}%`;
+        dom.progressPct.textContent = `${pct}%`;
+        render();
+      }
+      notify(`IA concluída: ${updated} ${updated === 1 ? 'item enriquecido' : 'itens enriquecidos'}!`, 'success');
+    } catch (err) {
+      notify(err?.message || 'Erro ao enriquecer com IA.', 'warning');
+    } finally {
+      isSearchingBatch = false;
+      cancelBatch = false;
+      dom.btnEnrichAll.textContent = 'Enriquecer lote com IA';
+      setTimeout(() => dom.progressWrap.classList.remove('hidden'), 1500);
+    }
+  }
+
+  dom.btnEnrichAll.addEventListener('click', async () => {
+    if (isSearchingBatch) {
+      cancelBatch = true;
+      return;
+    }
+    if (!items.length) {
+      notify('Adicione itens na Ficha E-commerce primeiro.', 'warning');
+      return;
+    }
+    await enrichItemsWithAiFlow(items);
+  });
+
   dom.btnSendAll.addEventListener('click', async () => {
     const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && it.photoStatus !== 'mismatch');
     if (!ready.length) {
@@ -623,6 +711,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       await copyText(item[field], labels[field] || field);
     } else if (action === 'search-photo') {
       await searchPhotoForSingle(item);
+    } else if (action === 'enrich-ai') {
+      await enrichItemsWithAiFlow([item]);
     } else if (action === 'next-angle') {
       const total = item.photoCandidates?.length || 0;
       if (total <= 1) return;
@@ -651,7 +741,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         return;
       }
       try {
-        const res = await loadPhotoFromManualUrl(item, url);
+        const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
+        const res = await loadPhotoFromManualUrl(item, url, { accessToken: token });
         item.photoStatus = res.photoStatus;
         item.photoSource = res.photoSource;
         item.photoTitle = res.photoTitle;
@@ -686,6 +777,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
     const field = fieldEl.dataset.field;
     item[field] = fieldEl.value;
+    if (!item.lockedFields) item.lockedFields = {};
+    item.lockedFields[field] = true;
 
     if (field === 'erpShortName') {
       const len = fieldEl.value.length;
@@ -733,6 +826,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const item = items.find((it) => it.id === card?.dataset.id);
       if (!item) return;
       item.category = e.target.value;
+      if (!item.lockedFields) item.lockedFields = {};
+      item.lockedFields.category = true;
       await saveItem(item);
       render();
     }
