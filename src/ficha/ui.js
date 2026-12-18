@@ -93,12 +93,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-header-controls">
             <label class="ficha-limit-control" title="Limite máximo de caracteres para o Nome Curto ERP">
               <span>Limite Nome ERP:</span>
-              <input type="number" id="fichaErpLimit" min="15" max="80" value="${DEFAULT_ERP_NAME_LIMIT}" />
+              <input type="number" id="fichaErpLimit" min="10" max="80" value="${DEFAULT_ERP_NAME_LIMIT}" />
               <div class="ficha-limit-chips" id="fichaLimitChips">
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="20">20</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-limit="25">25</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="30">30</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-limit="35">35</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-limit="40">40</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-limit="45">45</button>
               </div>
             </label>
           </div>
@@ -464,7 +464,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   // EVENTOS DA ABA
   // ============================================================
   async function updateErpLimit(val) {
-    const num = Math.max(15, Math.min(80, parseInt(val, 10) || DEFAULT_ERP_NAME_LIMIT));
+    const num = Math.max(10, Math.min(80, parseInt(val, 10) || DEFAULT_ERP_NAME_LIMIT));
     erpLimit = num;
     dom.erpLimitInput.value = String(num);
     if (storage) await storage.setSetting('erpLimit', num);

@@ -156,7 +156,7 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
 /**
  * Envia um bloco de até 10 itens para a Edge Function ecommerce-enrich (Gemini Structured Outputs).
  */
-export async function enrichBatchWithAi(batchItems, { erpLimit = 30, accessToken, fetchImpl = globalThis.fetch } = {}) {
+export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken, fetchImpl = globalThis.fetch } = {}) {
   if (!accessToken) {
     throw new Error('AUTH_REQUIRED');
   }

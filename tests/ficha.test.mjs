@@ -197,39 +197,41 @@ test('createFichaStorage falls back cleanly to memory and strips session-only fi
   assert.equal(await store.getSetting('erpLimit', 30), 40);
 });
 
-test('formatErpShortName always preserves UNIT weight suffix within maxChars and strips multipack multipliers', () => {
+test('formatErpShortName always preserves UNIT weight suffix within 20-char default limit and strips multipack multipliers', () => {
+  assert.equal(DEFAULT_ERP_NAME_LIMIT, 20);
+
   const one = formatErpShortName(
     'Ração Purina One Microbioma Equilibrado Cães Adultos Minis e Pequenos Frango 2,5 kg',
     'ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG',
-    30
+    20
   );
-  assert.ok(one.length <= 30, `Expected <=30 chars, got "${one}" (${one.length})`);
+  assert.ok(one.length <= 20, `Expected <=20 chars, got "${one}" (${one.length})`);
   assert.ok(one.endsWith('2,5KG'), `Expected unit weight 2,5KG preserved, got "${one}"`);
   assert.doesNotMatch(one, /5X2,5KG|\bFD\b|\bCX\b/i);
 
   const gato3kg = formatErpShortName(
     'Ração Purina One Plus Trato Urinário Saudável Gatos Adultos Castrados Frango e Salmão 3 kg',
     'ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG',
-    30
+    20
   );
-  assert.ok(gato3kg.length <= 30, `Got "${gato3kg}" (${gato3kg.length})`);
+  assert.ok(gato3kg.length <= 20, `Got "${gato3kg}" (${gato3kg.length})`);
   assert.ok(gato3kg.endsWith('3KG'), `Expected unit weight 3KG, got "${gato3kg}"`);
   assert.doesNotMatch(gato3kg, /5X3KG|\bFD\b|\bCX\b/i);
 
   const cat = formatErpShortName(
     'Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg',
     'CAT CHOW ADULTO PEIXE 10,1KG',
-    30
+    20
   );
-  assert.ok(cat.length <= 30);
+  assert.ok(cat.length <= 20, `Got "${cat}" (${cat.length})`);
   assert.ok(cat.endsWith('10,1KG'), `Got "${cat}"`);
 
   const sache = formatErpShortName(
     'Ração Úmida Friskies Filhotes Peixe Branco ao Molho 85g',
     'FRISKIES SACHE FILH PEIXE BRANCO/MOLHO 15X85GR',
-    30
+    20
   );
-  assert.ok(sache.length <= 30);
+  assert.ok(sache.length <= 20, `Got "${sache}" (${sache.length})`);
   assert.ok(sache.endsWith('85G'), `Expected unit weight 85G, got "${sache}"`);
   assert.doesNotMatch(sache, /15X85G/i);
 
@@ -237,9 +239,9 @@ test('formatErpShortName always preserves UNIT weight suffix within maxChars and
   const promo = formatErpShortName(
     'Ração Kanina Carne e Cereais 15kg + 3kg Grátis',
     'KANINA CARNE/CEREAIS 15KG+3KG',
-    30
+    20
   );
-  assert.ok(promo.length <= 30);
+  assert.ok(promo.length <= 20, `Got "${promo}" (${promo.length})`);
   assert.ok(promo.endsWith('15KG+3KG'), `Got "${promo}"`);
 });
 

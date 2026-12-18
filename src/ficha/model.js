@@ -4,7 +4,7 @@ import { cleanText } from '../core/rules.js';
 import { suggestCategory } from './categories.js';
 import { classifyWmsRule, parseWeightInfo } from './wms-rules.js';
 
-export const DEFAULT_ERP_NAME_LIMIT = 30;
+export const DEFAULT_ERP_NAME_LIMIT = 20;
 
 const EAN_RE = /^\d{8,14}$/;
 const SIG_RE = /^\d{4,8}-\d$/;
@@ -131,7 +131,7 @@ const ERP_COMPACT_MAP = [
  * e abrevia/encurta apenas o miolo (marca + linha + sabor/porte).
  */
 export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_ERP_NAME_LIMIT) {
-  const limit = Math.max(12, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
+  const limit = Math.max(10, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
   const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
 
   // Remove tokens de peso/fardo/caixa do miolo para não duplicar nem vazar FD/CX/5X3KG

@@ -189,21 +189,21 @@ REGRAS OBRIGATÓRIAS:
 EXEMPLOS DE REFERÊNCIA (SIGA EXATAMENTE ESTE PADRÃO):
 
 Exemplo 1:
-Entrada: 7891000481028 | ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG (erpMaxChars=30)
+Entrada: 7891000481028 | ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG (erpMaxChars=20)
 Saída:
 - nome_ecommerce: "Ração Seca Purina ONE Microbioma Equilibrado para Cães Adultos Minis e Pequenos Sabor Frango 2,5 kg"
 - nome_fabricante: "PURINA® ONE® Microbioma Equilibrado Cães Adultos Minis e Pequenos sabor Frango 2,5 kg"
-- nome_erp: "PURINA ONE FRG MNPQ 2,5KG"
+- nome_erp: "ONE FRG MNPQ 2,5KG"
 - categoria: "Cães > Rações > Ração Seca"
 - descricao_linear: "Alimento seco super premium completo e balanceado Purina ONE Microbioma Equilibrado sabor Frango em pacote de 2,5 kg, indicado para cães adultos de portes mini e pequeno; formulado com carne de frango como primeiro ingrediente, prebiótico natural, antioxidantes, vitaminas e minerais que equilibram o microbioma intestinal, promovem alta digestibilidade e apoiam a imunidade, energia, vitalidade e saúde da pele e pelagem."
 - alerta_conflito: ""
 
 Exemplo 2:
-Entrada: 7891000247983 | CAT CHOW ADULTO PEIXE 10,1KG (erpMaxChars=30)
+Entrada: 7891000247983 | CAT CHOW ADULTO PEIXE 10,1KG (erpMaxChars=20)
 Saída:
 - nome_ecommerce: "Ração Seca Purina Cat Chow Defense Plus para Gatos Adultos Sabor Peixe 10,1 kg"
 - nome_fabricante: "PURINA® CAT CHOW® para Gato Adulto sabor peixe 10,1 kg"
-- nome_erp: "CAT CHOW ADULTO PEIXE 10,1KG"
+- nome_erp: "CAT CHOW PEX 10,1KG"
 - categoria: "Gatos > Rações > Ração Seca"
 - descricao_linear: "Alimento seco premium especial 100% completo e balanceado Purina Cat Chow Adultos sabor Peixe em embalagem de 10,1 kg, indicado para gatos adultos a partir de 1 ano; sem adição de corantes e sabores artificiais, conta com a fórmula Defense Plus com prebiótico natural, antioxidantes, vitaminas e minerais que auxiliam no equilíbrio intestinal, fortalecem a imunidade, protegem o trato urinário, ajudam a reduzir o acúmulo de tártaro e promovem pele e pelagem saudáveis."
 - alerta_conflito: ""`;
@@ -338,7 +338,7 @@ Deno.serve(async (request) => {
         codSig: String(it.codSig || ''),
         gtin: String(it.gtin || ''),
         erpDesc: String(it.erpDesc || ''),
-        erpMaxChars: Math.max(15, Math.min(80, Number(it.erpMaxChars) || 30)),
+        erpMaxChars: Math.max(10, Math.min(80, Number(it.erpMaxChars) || 20)),
         wmsRule: String(it.wmsRule || ''),
         grounding,
       });
