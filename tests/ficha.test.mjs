@@ -466,3 +466,26 @@ test('a busca textual não aceita marca trocada nem substitui lata por PET', asy
     assert.equal(hit.found, false);
   }
 });
+
+test('nome e cupom são estáveis com tipo explícito, embalagem invertida e caixa abreviada', () => {
+  for (const raw of ['ENERGETICO MONSTER ULTRA STRAWBERRY LT 473ML CX C/6',
+    'MONSTER ULTRA STRAWBERRY 473 ML LATA', 'MONSTER ULTRA STRAWBERRY LATA 6X473ML']) {
+    const item = generateInitialFields(raw);
+    assert.equal(item.ecommerceName, monster.ecommerceName);
+    assert.equal(item.erpShortName, monster.erpShortName);
+  }
+  const zero = generateInitialFields('CHA MATTE LEAO GUARANA ZERO GARRAFA PET 300ML CX 12 UN');
+  assert.equal(zero.ecommerceName, 'Chá Matte Leão Guaraná Zero Garrafa PET 300 ml');
+  assert.match(zero.erpShortName, /GUA Z.* 300ML$/);
+  assert.notEqual(zero.erpShortName, beverages[1][5]);
+});
+
+test('preserva diferencial oficial compatível no nome e no cupom', () => {
+  const officialTitle = 'Energético Monster Ultra Strawberry Dreams Lata 473 ml';
+  const upgraded = generateInitialFields(monster.erpDescription, '', 20, { officialTitle });
+  assert.equal(upgraded.manufacturer, officialTitle);
+  assert.match(upgraded.ecommerceName, /Ultra Strawberry Dreams/);
+  assert.notEqual(upgraded.erpShortName, monster.erpShortName);
+  applyFieldsToItem(upgraded, { erpShortName: upgraded.erpShortName });
+  assert.match(upgraded.erpShortName, /473ML$/);
+});

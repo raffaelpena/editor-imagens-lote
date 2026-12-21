@@ -1,4 +1,4 @@
-import { matchesSkuName, unitTitle, measures } from '../core/sku.js';
+import { matchesSkuName, unitTitle, measures, conflictsWithSku } from '../core/sku.js';
 // Modelo de domínio, importação em lote, geração determinística inicial e exportação CSV para ERP/E-commerce
 
 import { cleanText } from '../core/rules.js';
@@ -179,12 +179,24 @@ const ERP_TIGHT_ABBREV = [
 ];
 
 // LT e PET antes de um volume descrevem a embalagem de venda.
-function presentation(desc) {
-  const raw = unitTitle(desc);
+function presentation(desc, officialTitle = '') {
+  const raw = unitTitle(desc)
+    .replace(/\bgarrafa\s+pet\b/gi, 'PET')
+    .replace(/(\d+(?:[.,]\d+)? (?:ml|l))\s+(lata|pet)$/i, '$2 $1')
+    .replace(/^(?:energ[eé]tico (?=monster\b)|ch[aá] (?=matte le[aã]o\b))/i, '');
   const drink = raw.match(/^(.+?)\s+(lt|lata|pet)\s+(\d+(?:[.,]\d+)? (?:ml|l))$/i);
   if (drink) {
-    const [, name, pack, size] = drink;
-    const brand = titleCasePt(name.replace(/\bLEAO\b/gi, 'Leão').replace(/GUARANA$/i, 'Guaraná'));
+    const [, baseName, pack, size] = drink;
+    let name = baseName;
+    // Só estende a variante se o título mantiver a sequência inteira do ERP.
+    if (officialTitle && matchesSkuName(raw, officialTitle) && !conflictsWithSku(raw, officialTitle)) {
+      const candidate = unitTitle(officialTitle)
+        .replace(/^(energ[eé]tico|ch[aá])\s+/i, '')
+        .replace(/\d+(?:[.,]\d+)? (ml|l)\b|\b(garrafa|pet|lata|lt)\b/gi, ' ')
+        .replace(/\s+/g, ' ').trim();
+      if (asciiUpper(candidate).startsWith(asciiUpper(baseName) + ' ')) name = candidate;
+    }
+    const brand = titleCasePt(name.replace(/\bLEAO\b/gi, 'Leão').replace(/GUARANA\b/i, 'Guaraná'));
     const type = /^monster\b/i.test(brand) ? 'Energético ' : /^matte leão\b/i.test(brand) ? 'Chá ' : '';
     const container = /^pet$/i.test(pack) ? 'Garrafa PET' : 'Lata';
     const product = type + brand;
@@ -231,7 +243,7 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
   const limit = Math.max(10, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
   const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
 
-  const unit = presentation(erpDesc || sourceText);
+  const unit = presentation(erpDesc || sourceText, sourceText);
   if (weightSuffix.length >= limit - 1) return weightSuffix.slice(0, limit);
   if (unit && weightSuffix) {
     return compactVariant(unit.coupon, limit - weightSuffix.length - 1) + ' ' + weightSuffix;
@@ -326,7 +338,7 @@ export function stripPackFromTitle(title) {
  * Formata o Nome Padrão E-commerce sempre no PESO UNITÁRIO (nunca inclui Fardo/Caixa/NxPeso).
  */
 export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
-  const unit = presentation(erpDesc);
+  const unit = presentation(erpDesc, officialTitle);
   if (unit) return unit.name;
   const base = stripPackFromTitle(officialTitle);
   if (base) {
@@ -345,7 +357,7 @@ export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
  * sempre no PESO UNITÁRIO (nunca menciona fardo, caixa, embalagem coletiva ou peso total).
  */
 export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, grounding = null) {
-  const unit = presentation(erpDesc);
+  const unit = presentation(erpDesc, grounding?.officialTitle);
   const cleanName = stripPackFromTitle(ecommerceName);
   const size = extractErpWeightSuffix(erpDesc).toLowerCase().replace(/(kg|g|ml|l)$/, ' $1');
   const parts = [];
@@ -389,7 +401,7 @@ export function generateInitialFields(erpDescription, manufacturerHint = '', erp
   const title = stripPackFromTitle(grounding?.officialTitle || '');
   const reference = [grounding?.brand, title, grounding?.attributes?.Quantidade].filter(Boolean).join(' ');
   const wrongSize = sizes.length && measures(reference).some(m => !sizes.includes(m));
-  if (wrongSize || (unit && title && !matchesSkuName(raw, reference))) grounding = null;
+  if (wrongSize || conflictsWithSku(raw, title) || (unit && title && !matchesSkuName(raw, reference))) grounding = null;
   const officialTitle = grounding ? title : '';
   const brand = cleanText(grounding?.brand || '') || cleanText(manufacturerHint) || detectManufacturer(raw);
 
@@ -435,7 +447,7 @@ export function validateAiFields(result, raw, limit, grounding = null) {
     nome_ecommerce: medical || unit || !valid(result.nome_ecommerce) ? local.ecommerceName : result.nome_ecommerce,
     nome_fabricante: grounding?.officialTitle || medical || !valid(result.nome_fabricante)
       ? local.manufacturer : result.nome_fabricante,
-    nome_erp: medical ? local.erpShortName : formatErpShortName(result.nome_erp || local.erpShortName, raw, limit),
+    nome_erp: medical || unit ? local.erpShortName : formatErpShortName(result.nome_erp || local.erpShortName, raw, limit),
     descricao_linear: goodCopy ? desc : local.linearDescription,
   };
 }
@@ -450,7 +462,7 @@ export function applyFieldsToItem(item, nextFields, erpLimit = DEFAULT_ERP_NAME_
     if (respectLocks && locks[key]) continue;
     if (typeof nextFields[key] === 'string' && nextFields[key].trim()) {
       item[key] = key === 'erpShortName'
-        ? formatErpShortName(nextFields[key], item.erpDescription, erpLimit)
+        ? formatErpShortName(presentation(item.erpDescription) && item.grounding?.officialTitle || nextFields[key], item.erpDescription, erpLimit)
         : nextFields[key].trim();
     }
   }

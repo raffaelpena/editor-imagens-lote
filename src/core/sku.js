@@ -1,6 +1,7 @@
 // Mesma normalização para o catálogo, a ficha local e a resposta do modelo.
 export function unitTitle(text) {
   return String(text || '')
+    .replace(/\b(?:cx|fd|caixas?|fardos?|display)\s*(?:com\s*|c\/\s*)?\d+\s*$/i, '')
     .replace(/\b(?:cx|fd|caixas?|fardos?|display)\s*(?:com\s*|c\/\s*)?\d+\s*(?:unidades?|und?s?|latas?|garrafas?)\b/gi, '')
     .replace(/\b\d+\s*[x×]\s*(?=\d+(?:[.,]\d+)?\s*(?:kg|gr?|ml|lt?)\b)/gi, '')
     .replace(/(\d)\s*(kg|gr?|ml|lt?)\b/gi, (_, n, u) => n + ' ' + u.toLowerCase().replace(/^gr$/, 'g').replace(/^lt$/, 'l'))
