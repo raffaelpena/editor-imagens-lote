@@ -195,6 +195,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     ).join('');
   }
 
+  function updateLock(button, locked) {
+    button.setAttribute('aria-pressed', String(locked));
+    button.textContent = locked ? 'Protegido' : 'Automático';
+    button.title = locked ? 'Permitir atualizações da busca e da IA' : 'Proteger este campo da busca e da IA';
+  }
+
   function render() {
     let pendingCount = 0;
     let readyCount = 0;
@@ -298,7 +304,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         <div class="ficha-card-body">
           <!-- Coluna Foto + Fallback -->
           <div class="ficha-photo-col">
-            <div class="ficha-photo-box" tabindex="0" data-action="photo-dropzone" title="Arraste uma foto aqui, clique para escolher ou foque e pressione Ctrl+V">
+            <div class="ficha-photo-box" role="button" aria-label="Selecionar foto do produto" tabindex="0" data-action="photo-dropzone" title="Arraste uma foto aqui, clique para escolher ou foque e pressione Ctrl+V">
               ${
                 thumbSrc
                   ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.ecommerceName || item.codSig)}" />`
@@ -307,7 +313,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
               <input type="file" accept="image/*" class="hidden" data-action="photo-file-input" />
             </div>
 
-            <div class="ficha-photo-meta">
+            <div class="ficha-photo-meta" role="status">
               <span class="badge ${compatBadgeClass}">${escapeHtml(compatLabel)}</span>
               ${item.photoSource ? `<small>${escapeHtml(item.photoSource)}</small>` : ''}
               ${['check', 'mismatch'].includes(item.photoStatus) && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
@@ -327,7 +333,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             </div>
 
             <div class="ficha-url-row">
-              <input type="url" class="ficha-url-input" data-field="manualUrl" placeholder="Colar URL da imagem..." />
+              <input type="url" class="ficha-url-input" data-field="manualUrl" aria-label="URL da imagem" placeholder="Colar URL da imagem..." />
               <button type="button" class="btn btn-secondary btn-xs" data-action="apply-url">Usar</button>
             </div>
 
@@ -389,6 +395,21 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         </div>
       `;
 
+      for (const field of card.querySelectorAll('.ficha-field')) {
+        const input = field.querySelector('[data-field]');
+        const key = input.dataset.field;
+        const header = field.querySelector('.field-label');
+        const label = header.querySelector('span');
+        input.setAttribute('aria-label', label.textContent);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-xs ficha-lock';
+        button.dataset.action = 'toggle-lock';
+        button.dataset.lock = key;
+        button.setAttribute('aria-label', 'Proteger campo ' + label.textContent);
+        updateLock(button, !!item.lockedFields?.[key]);
+        label.after(button);
+      }
       frag.appendChild(card);
     }
 
@@ -411,7 +432,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     render();
     try {
       const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.() });
-      if (manual()) return;
+      if (manual() || !items.includes(item)) return;
       if (hasPhoto() && (!res.file || res.photoStatus !== 'ok')) {
         item.photoStatus = previous;
         notify('Busca sem confirmação. Foto anterior preservada.', 'warning');
@@ -437,7 +458,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       if (res.file) setSessionPhoto(item.id, res.file);
       await saveItem(item);
     } catch {
-      if (manual()) return;
+      if (manual() || !items.includes(item)) return;
       if (hasPhoto()) {
         item.photoStatus = previous;
         notify('Erro na busca. Foto anterior preservada.', 'warning');
@@ -614,6 +635,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   });
 
   async function enrichItemsWithAiFlow(targetItems) {
+    if (isSearchingBatch) return notify('Aguarde o processamento em andamento.', 'info');
     const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
     if (!token) {
       notify('Para enriquecer textos com IA, faça login em "Conta e equipe". O fluxo local continua funcionando normalmente.', 'warning');
@@ -720,6 +742,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     notify('Lote da Ficha E-commerce limpo.', 'info');
   });
 
+  dom.list.addEventListener('keydown', e => {
+    if (e.target.matches('[data-action="photo-dropzone"]') && ['Enter', ' '].includes(e.key)) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+
   // Delegação de eventos nos cards
   dom.list.addEventListener('click', async (e) => {
     const card = e.target.closest('.ficha-card');
@@ -731,7 +760,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     if (!actionEl) return;
     const action = actionEl.dataset.action;
 
-    if (action === 'remove') {
+    if (action === 'toggle-lock') {
+      const field = actionEl.dataset.lock;
+      item.lockedFields ??= {};
+      item.lockedFields[field] = !item.lockedFields[field];
+      updateLock(actionEl, item.lockedFields[field]);
+      await saveItem(item);
+    } else if (action === 'remove') {
       setSessionPhoto(item.id, null);
       items = items.filter((it) => it.id !== item.id);
       if (storage) await storage.deleteItem(item.id);
@@ -825,6 +860,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item[field] = fieldEl.value;
     if (!item.lockedFields) item.lockedFields = {};
     item.lockedFields[field] = true;
+    updateLock(fieldEl.closest('.ficha-field').querySelector('[data-lock]'), true);
 
     if (field === 'erpShortName') {
       const len = fieldEl.value.length;

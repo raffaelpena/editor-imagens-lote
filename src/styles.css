@@ -1638,6 +1638,31 @@ input[type="color"] {
   font-size: 0.84rem;
 }
 
+.ficha-field .field-label {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.ficha-field .ficha-lock {
+  min-height: 26px;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.ficha-field .ficha-lock[aria-pressed="true"] {
+  background: #e0f2fe;
+  color: #075075;
+  border-color: #5698b9;
+}
+
+#viewFicha :is(button, input, select, textarea, [role="button"]):focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.ficha-photo-meta, .ficha-erp-orig { overflow-wrap: anywhere; }
+
 .ficha-char-counter {
   font-family: var(--font-mono);
   font-size: 0.74rem;

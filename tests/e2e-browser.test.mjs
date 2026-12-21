@@ -503,6 +503,45 @@ function editorSuite(offline) {
     assert.deepEqual(result, [true,true,true]);
   });
 
+  test('Ficha E-commerce protege edições e permite liberar o cupom para recálculo', async () => {
+    const result = await evaluate(`(async () => {
+      navFicha.click();
+      const wait = async predicate => {
+        for (let i = 0; i < 100; i++) {
+          if (predicate()) return;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('Ficha não atualizada');
+      };
+      fichaBatchInput.value = '7898770420035 | MONSTER ULTRA STRAWBERRY LT 473ML CX 6UN';
+      fichaBtnAddLines.click();
+      const coupon = () => fichaList.querySelector('[data-field=erpShortName]');
+      const button = () => fichaList.querySelector('[data-lock=erpShortName]');
+      await wait(coupon);
+      const names = [...fichaList.querySelectorAll('.ficha-field [data-field]')]
+        .every(el => el.hasAttribute('aria-label'));
+      coupon().value = 'MANUAL 473ML';
+      coupon().dispatchEvent(new Event('input', { bubbles: true }));
+      const changeLimit = async value => {
+        const before = coupon();
+        fichaErpLimit.value = value;
+        fichaErpLimit.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(() => before !== coupon());
+      };
+      await changeLimit(30);
+      const preserved = coupon().value;
+      const locked = button().getAttribute('aria-pressed');
+      button().click();
+      await changeLimit(20);
+      const generated = coupon().value;
+      fichaList.querySelector('[data-action=remove]').click();
+      await wait(() => !coupon());
+      navEditor.click();
+      return [names, preserved, locked, generated];
+    })()`);
+    assert.deepEqual(result, [true, 'MANUAL 473ML', 'true', 'MONSTER UL STR 473ML']);
+  });
+
   test('2. Multiple real images import with accurate natural dimensions', async () => {
     const doc = await cdp.send('DOM.getDocument', { depth: -1 }, sessionId);
     const { nodeId } = await cdp.send(
