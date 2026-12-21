@@ -36,6 +36,7 @@ function titleCasePt(str) {
     .split(/\s+/)
     .map((word, idx) => {
       if (!word) return '';
+      if (/^(kg|gr|g|ml|lt|l)$/.test(word)) return word;
       if (/^\d+(?:[.,]\d+)?(kg|g|gr|ml|l)$/i.test(word)) return word.toLowerCase();
       if (/^\d+x\d+(?:[.,]\d+)?(kg|g|gr|ml|l)?$/i.test(word)) return word.toLowerCase();
       if (idx > 0 && minor.has(word)) return word;
@@ -58,6 +59,8 @@ function expandCommonAbbreviations(desc) {
     .replace(/\bTDTM\b/gi, 'Todos os Tamanhos')
     .replace(/\bSACHE\b/gi, 'Sachê')
     .replace(/\bPATE\b/gi, 'Patê')
+    .replace(/\bSOLUCAO\b/gi, 'Solução')
+    .replace(/(\d)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, digit, unit) => digit + ' ' + unit.toLowerCase())
     .replace(/\bCAO\b/gi, 'Cães')
     .replace(/\bGATO\b/gi, 'Gatos')
     .replace(/\s+/g, ' ')
@@ -278,7 +281,9 @@ export function stripPackFromTitle(title) {
 export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
   const base = stripPackFromTitle(officialTitle);
   if (base) return base;
-  return titleCasePt(stripPackFromTitle(expandCommonAbbreviations(erpDesc)));
+  const raw = stripPackFromTitle(expandCommonAbbreviations(erpDesc));
+  const oral = raw.match(/^(.*?)\s+(solução oral)\s+(\d+(?:[.,]\d+)?\s*ml)\s*\(([^()]+)\)$/i);
+  return titleCasePt(oral ? `${oral[2]} ${oral[1]} com ${oral[4]} ${oral[3]}` : raw);
 }
 
 /**
@@ -289,12 +294,17 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
   const w = parseWeightInfo(erpDesc);
   const cleanName = stripPackFromTitle(ecommerceName);
   const parts = [];
+  const oral = cleanText(erpDesc).match(/^(.*?)\s+solu[cç][aã]o oral\s+(\d+(?:[.,]\d+)?)\s*ml\s*\(([^()]+)\)$/i);
+  if (oral) {
+    const [, name, volume, substance] = oral;
+    parts.push(`${titleCasePt(name)} é apresentado em solução oral com ${substance.toLowerCase()}, em embalagem de ${volume} ml. Para informações sobre indicação e modo de uso, consulte a bula e siga a orientação do médico-veterinário.`);
+  }
 
-  if (cleanName) {
+  if (cleanName && !oral) {
     const unitFormatted = w.unitLabel ? w.unitLabel.replace(/(kg|g)$/i, ' $1') : '';
     const isSache = /\b(sache|sachê)\b/i.test(`${cleanName} ${erpDesc}`);
     const containerWord = isSache ? 'sachê' : 'embalagem';
-    const weightPhrase = w.hasWeight && unitFormatted ? `em ${containerWord} de ${unitFormatted}` : '';
+    const weightPhrase = w.hasWeight && unitFormatted && !cleanName.toLowerCase().includes(unitFormatted.toLowerCase()) ? `em ${containerWord} de ${unitFormatted}` : '';
     parts.push(`${cleanName}${weightPhrase ? ` ${weightPhrase}` : ''}.`);
   }
 
