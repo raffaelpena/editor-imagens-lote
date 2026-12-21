@@ -300,6 +300,7 @@ function tokenizeName(str) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/(\d)\s+(kg|ml|g|l)\b/g, '$1$2')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(/\s+/)
@@ -313,6 +314,11 @@ export function scoreProductNameMatch(queryName, candidateTitle) {
   const qTokens = tokenizeName(queryName);
   const cTokens = new Set(tokenizeName(candidateTitle));
   if (!qTokens.length || !cTokens.size) return 0;
+
+  const sizes = tokens => [...tokens].filter(t => /^\d+(?:kg|ml|g|l)$/.test(t));
+  const requestedSizes = sizes(qTokens);
+  const candidateSizes = sizes(cTokens);
+  if (requestedSizes.length && candidateSizes.length && !requestedSizes.some(size => candidateSizes.includes(size))) return 0;
 
   let hits = 0;
   for (const t of qTokens) {
@@ -485,23 +491,13 @@ async function searchCobasiByEan(ean, fetchImpl) {
       }
     }
   }
-  // Fallback to first item of returned product
-  const firstItem = data[0]?.items?.[0];
-  if (firstItem?.images?.length) {
-    return {
-      source: 'Cobasi (EAN)',
-      title: firstItem.nameComplete || data[0].productName || '',
-      candidates: selectBestFrontImage(firstItem.images, ean),
-      grounding: extractVtexGrounding(data[0], firstItem),
-    };
-  }
   return null;
 }
 
 /**
  * Searches Cobasi VTEX public catalog API by product name text.
  */
-async function searchCobasiByText(productName, fetchImpl) {
+async function searchCobasiByText(productName, fetchImpl, ean) {
   if (!productName || productName.trim().length < 3) return null;
   const data = await fetchJsonSafe(
     `https://www.cobasi.com.br/api/catalog_system/pub/products/search/${encodeURIComponent(productName.trim())}`,
@@ -515,6 +511,7 @@ async function searchCobasiByText(productName, fetchImpl) {
   for (const prod of data.slice(0, 6)) {
     for (const item of (prod.items || []).slice(0, 4)) {
       const title = item.nameComplete || prod.productName || '';
+      if (ean && item.ean && item.ean !== ean) continue;
       const score = scoreProductNameMatch(productName, title);
       if (score > bestScore && Array.isArray(item.images) && item.images.length > 0) {
         bestScore = score;
@@ -528,7 +525,7 @@ async function searchCobasiByText(productName, fetchImpl) {
     }
   }
 
-  return bestScore >= 0.35 ? best : null;
+  return bestScore >= 0.65 ? best : null;
 }
 
 /**
@@ -739,7 +736,7 @@ export async function searchProductImage(query, options = {}) {
 
   // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
   if (productName) {
-    const byText = await searchCobasiByText(productName, fetchImpl);
+    const byText = await searchCobasiByText(productName, fetchImpl, ean);
     if (byText?.candidates?.length) {
       const hit = await tryCandidates(byText.candidates, byText.source, byText.title, byText.grounding);
       if (hit) return hit;

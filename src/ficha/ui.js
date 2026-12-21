@@ -380,7 +380,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
                 <span>Descrição Linear</span>
                 <button type="button" class="btn btn-ghost btn-xs" data-action="copy" data-copy="linearDescription">Copiar</button>
               </div>
-              <textarea rows="2" data-field="linearDescription">${escapeHtml(item.linearDescription)}</textarea>
+              <textarea rows="4" data-field="linearDescription">${escapeHtml(item.linearDescription)}</textarea>
             </div>
           </div>
         </div>

@@ -192,7 +192,7 @@ REGRAS OBRIGATÓRIAS:
      (3) Diferenciador principal do SKU: espécie/público (GT, CAO, FILH, AD, CST, RP/PQ, RMG), tipo/função (URI, MILHO, SHAMP, TAPETE, SEMENTE, PAINCO, CHINCH).
      (4) Sabor / fragrância / cor abreviada quando couber (FRG, SLM, CRN, PX, CRD, ABOB, LT, PRT, VERM, VERD, NEUTRO).
 7. "categoria": deve ser EXATAMENTE um dos valores do enum fornecido.
-8. "descricao_linear": UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), descrevendo a embalagem SEMPRE NO UNITÁRIO (ex.: "em pacote de 2,5 kg", "em embalagem de 3 kg", "em sachê de 85 g"). NUNCA escrever "em fardo", "em caixa", "embalagem coletiva" ou "peso total".
+8. "descricao_linear": escreva 2 a 4 frases em um parágrafo, usando cerca de 45 a 85 palavras quando houver informações suficientes. Comece pelo tipo de produto, marca, variante e apresentação unitária. Depois explique os diferenciais confirmados com linguagem natural. Com poucos dados, escreva um texto menor em vez de preencher com benefícios genéricos. Para medicamentos, só cite espécies, indicações e composição quando confirmadas pela fonte pertinente. Nunca sugira dose nem afirme eficácia. UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), descrevendo a embalagem SEMPRE NO UNITÁRIO (ex.: "em pacote de 2,5 kg", "em embalagem de 3 kg", "em sachê de 85 g"). NUNCA escrever "em fardo", "em caixa", "embalagem coletiva" ou "peso total".
 
 EXEMPLOS DE DESCRIÇÃO DE CUPOM (nome_erp) MULTI-CATEGORIA (20 vs 30 chars):
 - ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG -> 20 chars: "ONE PLUS URI FRG 3KG" | 30 chars: "ONE PLUS GT URI FRG/SLM 3KG"
@@ -210,7 +210,7 @@ Entrada: 7891000481028 | ONE CORE MICRBM EQL CAO AD MNPQ FRG 5X2,5KG (erpMaxChar
 - nome_fabricante: "PURINA® ONE® Microbioma Equilibrado Cães Adultos Minis e Pequenos sabor Frango 2,5 kg"
 - nome_erp: "ONE CORE FRG 2,5KG"
 - categoria: "Cães > Rações > Ração Seca"
-- descricao_linear: "Alimento seco super premium completo e balanceado Purina ONE Microbioma Equilibrado sabor Frango em pacote de 2,5 kg, indicado para cães adultos de portes mini e pequeno; formulado com carne de frango como primeiro ingrediente, prebiótico natural, antioxidantes, vitaminas e minerais que equilibram o microbioma intestinal, promovem alta digestibilidade e apoiam a imunidade, energia, vitalidade e saúde da pele e pelagem."
+- descricao_linear: "Alimento seco Purina ONE Microbioma Equilibrado sabor frango, em embalagem de 2,5 kg. A versão é destinada a cães adultos de portes mini e pequeno."
 - alerta_conflito: ""`;
 
 const RESPONSE_SCHEMA = {
