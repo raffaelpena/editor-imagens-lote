@@ -1,4 +1,4 @@
-import { matchesSkuName, measures } from './sku.js';
+import { matchesSkuName, measures, conflictsWithSku, plausibleSkuName } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
 // - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
@@ -512,15 +512,16 @@ async function searchCobasiByText(productName, fetchImpl, ean) {
 
   let best = null;
   let bestScore = 0;
-  const sizes = measures(productName);
+
 
   for (const prod of data) {
     for (const item of prod.items || []) {
       const title = skuTitle(prod, item);
       if (ean && item.ean && item.ean !== ean) continue;
       const exact = ean && item.ean === ean;
-      const full = matchesSkuName(productName, [prod.brand, title].filter(Boolean).join(' '));
-      if (!exact && sizes.length && measures(title).some(m => !sizes.includes(m))) continue;
+      const reference = [prod.brand, title].filter(Boolean).join(' ');
+      if (!exact && !plausibleSkuName(productName, reference)) continue;
+      const full = matchesSkuName(productName, reference);
       const score = exact ? 3 : full ? 2 : scoreProductNameMatch(productName, title);
       if (score > bestScore && Array.isArray(item.images) && item.images.length > 0) {
         bestScore = score;
@@ -634,7 +635,7 @@ export async function searchProductImage(query, options = {}) {
 
   const rejectedPlaceholders = [];
   const baseName = sanitizeFilenamePart(targetName || ean || productName || 'produto');
-  let bestLowResFallback = null;
+  let bestFallback = null;
   let capturedGrounding = null;
 
   const isHighRes = (hit) => {
@@ -644,19 +645,24 @@ export async function searchProductImage(query, options = {}) {
   };
 
   const considerFallback = (hit) => {
-    if (!bestLowResFallback) {
-      bestLowResFallback = hit;
+    if (bestFallback && hit.priority < bestFallback.priority) return;
+    if (!bestFallback || hit.priority > bestFallback.priority) {
+      bestFallback = hit;
       return;
     }
-    const curArea = (bestLowResFallback.width || 0) * (bestLowResFallback.height || 0);
+    const curArea = (bestFallback.width || 0) * (bestFallback.height || 0);
     const newArea = (hit.width || 0) * (hit.height || 0);
     if (newArea > curArea) {
-      bestLowResFallback = hit;
+      bestFallback = hit;
     }
   };
 
   const tryCandidates = async (candidates, source, matchedTitle, grounding = null) => {
-    if (grounding && !capturedGrounding) capturedGrounding = grounding;
+    const reference = [grounding?.brand, matchedTitle].filter(Boolean).join(' ');
+    const expected = query.expectedSku;
+    const priority = !expected ? 2 : conflictsWithSku(expected, reference) ? 0
+      : matchesSkuName(expected, reference) ? 2 : 1;
+    if (priority === 2 && grounding && !capturedGrounding) capturedGrounding = grounding;
     let localFallback = null;
     for (let i = 0; i < candidates.length; i++) {
       const res = await fetchAndValidateImage(candidates[i], options);
@@ -664,6 +670,7 @@ export async function searchProductImage(query, options = {}) {
         const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
         const hit = {
           found: true,
+          priority,
           blob: res.blob,
           fileName: `${baseName}${ext}`,
           width: res.width,
@@ -679,7 +686,11 @@ export async function searchProductImage(query, options = {}) {
           rejectedPlaceholders,
           reason: null,
         };
-        if (isHighRes(hit)) return hit;
+        if (isHighRes(hit)) {
+          if (priority === 2) return hit;
+          considerFallback(hit);
+          return null;
+        }
         if (!localFallback || hit.width * hit.height > localFallback.width * localFallback.height) {
           localFallback = hit;
         }
@@ -701,7 +712,8 @@ export async function searchProductImage(query, options = {}) {
 
     // 2. OpenPetFoodFacts & OpenFoodFacts by EAN
     const openFacts = await searchOpenFactsByEan(ean, fetchImpl);
-    if (openFacts.grounding && !capturedGrounding) {
+    if (openFacts.grounding && !capturedGrounding &&
+        (!query.expectedSku || matchesSkuName(query.expectedSku, openFacts.title))) {
       capturedGrounding = openFacts.grounding;
     }
     if (openFacts.discoveredName && !productName) {
@@ -720,14 +732,14 @@ export async function searchProductImage(query, options = {}) {
         if (hit) return hit;
       }
     }
-    if (bestLowResFallback) return bestLowResFallback;
+    if (bestFallback) return bestFallback;
     // 4. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
     const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', '', capturedGrounding);
     if (cosmosHit) return cosmosHit;
   }
 
-  if (bestLowResFallback) return bestLowResFallback;
+  if (bestFallback) return bestFallback;
 
   // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
   if (productName) {
@@ -739,8 +751,8 @@ export async function searchProductImage(query, options = {}) {
   }
 
   // 6. Accept the highest-resolution fallback found if no >= 800px image was available
-  if (bestLowResFallback) {
-    return bestLowResFallback;
+  if (bestFallback) {
+    return bestFallback;
   }
 
   return {

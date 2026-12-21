@@ -310,7 +310,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             <div class="ficha-photo-meta">
               <span class="badge ${compatBadgeClass}">${escapeHtml(compatLabel)}</span>
               ${item.photoSource ? `<small>${escapeHtml(item.photoSource)}</small>` : ''}
-              ${item.photoStatus === 'check' && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
+              ${['check', 'mismatch'].includes(item.photoStatus) && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
               ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px</small>` : ''}
               ${item.photoCompatDetails?.length ? `<small class="ficha-compat-detail">${escapeHtml(item.photoCompatDetails.join(' | '))}</small>` : ''}
             </div>
@@ -335,7 +335,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
               type="button"
               class="btn btn-primary btn-sm ficha-send-btn"
               data-action="send-editor"
-              ${session?.file || item.photoUrl ? '' : 'disabled'}
+              ${(session?.file || item.photoUrl) && item.photoStatus === 'ok' ? '' : 'disabled'}
               title="Envia para o Editor em Lote já renomeada como ${escapeHtml(targetFilename)}"
             >
               Enviar p/ Editor (${escapeHtml(targetFilename)})
@@ -452,6 +452,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   }
 
   async function sendItemToEditor(item, navigateAfter = true) {
+    if (item.photoStatus !== 'ok') return false;
     let file = sessionPhotos.get(item.id)?.file || null;
     if (!file && item.photoUrl) {
       // Se o usuário recarregou a página (F5) e só havia URL salva no IndexedDB, rebaixa o blob na hora
@@ -683,7 +684,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   });
 
   dom.btnSendAll.addEventListener('click', async () => {
-    const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && !['check', 'mismatch'].includes(it.photoStatus));
+    const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && it.photoStatus === 'ok');
     if (!ready.length) {
       notify('Nenhuma foto compatível pronta para enviar ao Editor.', 'warning');
       return;

@@ -27,3 +27,27 @@ export function matchesSkuName(query, title) {
   return words.length > 0 && words.every(w => actual.includes(w)) &&
     sizes.every(s => found.includes(s)) && (!sizes.length || found.every(s => sizes.includes(s)));
 }
+
+function container(text) {
+  const value = unitTitle(text);
+  if (/\blata\b|\blt\s+\d/i.test(value)) return 'lata';
+  if (/\bpet\s+\d|\bgarrafa pet\b|\d\s*(?:ml|l)\s+pet\b/i.test(value)) return 'pet';
+  return '';
+}
+
+export function conflictsWithSku(query, title) {
+  const sizes = measures(query);
+  const pack = container(query);
+  const other = container(title);
+  return Boolean((pack && other && pack !== other) ||
+    (sizes.length && measures(title).some(size => !sizes.includes(size))));
+}
+
+// Uma versão abreviada pode ser conferida pelo operador. Uma troca de termos
+// (por exemplo Strawberry por Mango) não deve virar sugestão por semelhança.
+export function plausibleSkuName(query, title) {
+  const expected = identity(query);
+  const actual = identity(title);
+  return !conflictsWithSku(query, title) && actual.includes(expected[0]) &&
+    (expected.every(w => actual.includes(w)) || actual.every(w => expected.includes(w)));
+}

@@ -446,3 +446,23 @@ test('Gerar com IA percorre serviço e função com autenticação, catálogo e 
   }));
   assert.deepEqual((await lookup.json())[0].items.map(x => x.ean), [monster.gtin]);
 });
+
+test('um GTIN com volume errado não interrompe a busca em outra fonte', async () => {
+  const first = simulatedCatalog([catalogItem(title.replace('473', '300'), monster.gtin, 'wrong')]);
+  const fetchImpl = async url => url.includes('world.openfoodfacts.org')
+    ? Response.json({ status: 1, code: monster.gtin, product: {
+        product_name: title, image_front_url: 'https://example.org/correct.jpg',
+      } })
+    : first(url);
+  const hit = await findOfficialPhotoForItem(monster, { fetchImpl });
+  assert.equal(hit.photoSource, 'OpenFoodFacts');
+  assert.equal(hit.photoStatus, 'ok');
+  assert.equal(hit.grounding.officialTitle, title);
+});
+
+test('a busca textual não aceita marca trocada nem substitui lata por PET', async () => {
+  for (const other of ['Energético Outra Ultra Strawberry Lata 473 ml', title + ' PET']) {
+    const hit = await findOfficialPhotoForItem(monster, { fetchImpl: simulatedCatalog([catalogItem(other)], true) });
+    assert.equal(hit.found, false);
+  }
+});

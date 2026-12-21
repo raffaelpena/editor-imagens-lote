@@ -1,4 +1,4 @@
-import { matchesSkuName, measures } from '../core/sku.js';
+import { matchesSkuName, conflictsWithSku } from '../core/sku.js';
 import { validateAiFields } from './model.js';
 // Serviço de busca de fotos reais, conferência de peso/variante e preparo de arquivo <COD_SIG>.jpg para o Editor em Lote
 
@@ -56,6 +56,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
   const res = await searchProductImage(
     {
       ean: item.gtin,
+      expectedSku: item.erpDescription || item.ecommerceName,
       targetName: item.codSig || item.gtin,
       productName: item.ecommerceName || item.erpDescription,
     },
@@ -88,13 +89,12 @@ export async function findOfficialPhotoForItem(item, options = {}) {
   const inferred = res.source === 'Cobasi (Nome)';
   const expected = item.erpDescription || item.ecommerceName;
   const title = res.matchedTitle || '';
-  const sizes = measures(expected);
-  const wrongSize = sizes.length && measures(title).some(m => !sizes.includes(m));
+  const reference = [res.grounding?.brand, title].filter(Boolean).join(' ');
   const uncertain = inferred || res.source === 'Bluesoft Cosmos' ||
-    !matchesSkuName(expected, title);
-  if (wrongSize) {
+    !matchesSkuName(expected, reference);
+  if (conflictsWithSku(expected, title)) {
     compat.status = 'mismatch';
-    compat.label = 'Medida divergente';
+    compat.label = 'Medida ou embalagem divergente';
   } else if (uncertain && compat.status !== 'mismatch') {
     compat.status = 'check';
     compat.label = inferred ? 'Inferida pelo nome — conferir variante' : 'Conferir variante';
