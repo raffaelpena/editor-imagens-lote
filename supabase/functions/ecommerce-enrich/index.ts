@@ -179,6 +179,7 @@ async function fetchServerGrounding(gtin: string) {
 const SYSTEM_PROMPT = `Você é um especialista sênior em cadastro de produtos pet para e-commerce e cupom fiscal/PDV brasileiro.
 Gere dados estruturados em JSON seguindo RIGOROSAMENTE estas regras:
 
+Copie o codSig de cada linha exatamente como recebido. Ele identifica a linha da resposta e nunca deve aparecer nos textos do produto.
 REGRAS OBRIGATÓRIAS:
 1. PROIBIDO inventar dados técnicos (como % de proteína, ingredientes, sabores ou fases de vida) que não estejam no grounding fornecido ou na descrição ERP.
 2. Se o grounding divergir da descrição ERP (ex.: Filhotes vs Adultos, 700g vs 1kg, Cão vs Gato), preencha "alerta_conflito" explicando objetivamente a divergência. Caso contrário, retorne "".

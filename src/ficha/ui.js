@@ -636,8 +636,9 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
         const results = await enrichBatchWithAi(chunk, { erpLimit, accessToken: token });
         for (const r of results) {
-          const match = chunk.find((it) => (it.codSig || it.id) === r.codSig) || null;
-          if (!match) continue;
+          if (cancelBatch) break;
+          const match = chunk.find(it => it.id === r.itemId);
+          if (!match || !items.includes(match)) continue;
           applyFieldsToItem(
             match,
             {
@@ -660,7 +661,9 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         dom.progressPct.textContent = `${pct}%`;
         render();
       }
-      notify(`IA concluída: ${updated} ${updated === 1 ? 'item enriquecido' : 'itens enriquecidos'}!`, 'success');
+      const complete = updated === targetItems.length && !cancelBatch;
+      notify((cancelBatch ? 'IA interrompida. ' : '') + updated + ' de ' + targetItems.length +
+        ' fichas processadas pela IA.', complete ? 'success' : 'warning');
     } catch (err) {
       notify(err?.message || 'Erro ao enriquecer com IA.', 'warning');
     } finally {

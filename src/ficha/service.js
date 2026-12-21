@@ -195,10 +195,12 @@ export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken
   if (!accessToken) {
     throw new Error('AUTH_REQUIRED');
   }
+  const rows = batchItems.slice(0, 10);
   const payload = {
     action: 'enrich',
-    items: batchItems.slice(0, 10).map((it) => ({
-      codSig: it.codSig || it.id,
+    items: rows.map((it) => ({
+      // O identificador da linha é único mesmo em importações com SIG repetido.
+      codSig: it.id || it.codSig,
       gtin: it.gtin || '',
       erpDesc: it.erpDescription || '',
       erpMaxChars: erpLimit,
@@ -222,9 +224,14 @@ export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken
     throw new Error(json?.error || `Erro na Edge Function (HTTP ${res.status}).`);
   }
   if (!Array.isArray(json?.items)) return [];
+  const pending = new Map(payload.items.map((it, index) => [it.codSig, index]));
   return json.items.flatMap(result => {
-    const input = payload.items.find(it => it.codSig === result.codSig);
-    return input ? [validateAiFields(result, input.erpDesc, erpLimit, input.grounding)] : [];
+    const index = pending.get(result?.codSig);
+    if (index === undefined) return [];
+    pending.delete(result.codSig);
+    const input = payload.items[index];
+    const fields = validateAiFields(result, input.erpDesc, erpLimit, input.grounding);
+    return [{ ...fields, itemId: rows[index].id, codSig: rows[index].codSig || input.codSig }];
   });
 }
 

@@ -201,11 +201,11 @@ function presentation(desc, officialTitle = '') {
     const container = /^pet$/i.test(pack) ? 'Garrafa PET' : 'Lata';
     const product = type + brand;
     const intro = type.startsWith('Chá')
-      ? brand.replace(/^Matte Leão (.+)$/i, 'O chá Matte Leão é apresentado na versão $1')
-      : type ? brand.replace(/^Monster (.+)$/i, 'O energético Monster é apresentado na versão $1') : product;
+      ? brand.replace(/^Matte Leão (.+)$/i, 'O chá Matte Leão vem na versão $1')
+      : type ? brand.replace(/^Monster (.+)$/i, 'O energético Monster vem na versão $1') : product;
     return {
       name: product + ' ' + container + ' ' + size,
-      description: intro + '. Cada ' + (container === 'Lata' ? 'lata' : 'garrafa PET') + ' contém ' + size + '.',
+      description: intro + '. A ' + (container === 'Lata' ? 'lata' : 'garrafa PET') + ' contém ' + size + '.',
       coupon: asciiUpper(name),
     };
   }
@@ -352,6 +352,14 @@ export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
   return titleCasePt(raw);
 }
 
+function isMedical(raw) {
+  return /solu[cç][aã]o oral|veterin[aá]ri|dipirona|comprimido|medicamento|antipulgas|verm[ií]fugo|injet[aá]vel|\d+\s*mg\b/i.test(raw);
+}
+
+function isProductFact(text) {
+  return !/compre|aproveite|experimente|confira|frete|entrega|ideal para|sabor marcante|qualidade|refrescante|perfeito para|melhor escolha|seu dia|benefícios incríveis|caixa|fardo|display|\bcx\b|\d+\s*(?:x|un\b|unidades|latas|garrafas)|peso total|https?:|[!?]/i.test(text);
+}
+
 /**
  * Monta uma descrição linear corrida (1 único parágrafo, sem bullets, sem "Categoria: ...")
  * sempre no PESO UNITÁRIO (nunca menciona fardo, caixa, embalagem coletiva ou peso total).
@@ -371,15 +379,26 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
     parts.push(cleanName + '.');
   }
 
+  // Não reproduzir posologia ou indicações de texto livre de varejistas.
+  if (isMedical(erpDesc)) return parts.join(' ');
   if (grounding?.description) {
     // Pega as primeiras 2 frases limpas da descrição real da loja/fabricante (sem inventar dados)
     const sentences = cleanText(grounding.description)
       .split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
-      .filter(s => s.length >= 25 && !/compre|aproveite|confira|frete|entrega|ideal para|sabor marcante|qualidade|refrescante|perfeito para|caixa|fardo|display|\bcx\b|\d+\s*(?:x|unidades|latas)|peso total/i.test(s))
-      .filter(s => measures(s).every(m => measures(erpDesc).includes(m)));
-    parts.push(...sentences.slice(0, 2));
-  } else if (grounding?.attributes) {
+      .filter(s => s.length >= 18 && isProductFact(s))
+      .filter(s => measures(s).every(m => measures(erpDesc).includes(m)))
+      .map(s => s.endsWith('.') ? s : s + '.');
+    const seen = new Set(parts.join(' ').split(/(?<=\.)\s+/).map(asciiUpper));
+    for (const sentence of sentences) {
+      const key = asciiUpper(sentence);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parts.push(sentence);
+      if (parts.length === 3) break;
+    }
+  }
+  if (parts.length === 1 && grounding?.attributes) {
     for (const [key, prefix] of [['Sabor', 'O sabor informado é'], ['Material', 'O material é'], ['Cor', 'A cor é']]) {
       const value = cleanText(grounding.attributes[key]);
       if (value && !asciiUpper(cleanName).includes(asciiUpper(value))) parts.push(prefix + ' ' + value + '.');
@@ -434,12 +453,12 @@ export function validateAiFields(result, raw, limit, grounding = null) {
     && measures(raw).every(m => measures(text).includes(m))
     && measures(text).every(m => measures(raw).includes(m))
     && (!unit || matchesSkuName(raw, text));
-  const medical = /solu[cç][aã]o oral|veterin[aá]ri|dipirona|comprimido|medicamento|antipulgas|verm[ií]fugo|injet[aá]vel|\d+\s*mg\b/i.test(raw);
+  const medical = isMedical(raw);
   const evidence = asciiUpper([raw, local.linearDescription, grounding?.description].join(' '));
   const supported = !unit || asciiUpper(desc).split(/[^A-Z0-9]+/).every(word =>
     word.length < 4 || evidence.includes(word) || /^(SABOR|VERSAO|APRESENTACAO|APRESENTADO|CONTEM|CADA|PRODUTO|EMBALAGEM|LINHA|VENDIDO|UNIDADE|BEBIDA)$/.test(word));
   const goodCopy = !medical && supported && valid(desc) && sentences.length >= 2 && sentences.length <= 4
-    && !/ideal para|perfeito para|alta qualidade|experimente|aproveite/i.test(desc)
+    && isProductFact(desc) && new Set(sentences.map(asciiUpper)).size === sentences.length
     && (!unit || (/garrafa PET/i.test(unit.name) ? /pet/i : /lata/i).test(desc));
   return {
     ...result,

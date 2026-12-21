@@ -489,3 +489,28 @@ test('preserva diferencial oficial compatível no nome e no cupom', () => {
   applyFieldsToItem(upgraded, { erpShortName: upgraded.erpShortName });
   assert.match(upgraded.erpShortName, /473ML$/);
 });
+
+test('lote com SIG repetido associa respostas fora de ordem à ficha correta e ignora duplicatas', async () => {
+  const batch = beverages.map(([erpDescription, gtin]) => createFichaItem({ codSig: '123456-7', erpDescription, gtin }));
+  const results = await enrichBatchWithAi(batch, {
+    accessToken: 'test',
+    fetchImpl: async (_, init) => {
+      const { items } = JSON.parse(init.body);
+      return Response.json({ items: [items[1], items[0], items[1], { codSig: 'inexistente' }] });
+    },
+  });
+  assert.deepEqual(results.map(r => r.itemId), [batch[1].id, batch[0].id]);
+  assert.deepEqual(results.map(r => r.nome_erp), [beverages[1][5], beverages[0][5]]);
+});
+
+test('descrição aproveita dados úteis, descarta publicidade, instruções de dose e repetições', () => {
+  const fact = 'A bebida é pronta para consumo.';
+  const item = generateInitialFields(beverages[1][0], '', 20, {
+    description: 'A melhor escolha para o seu dia! ' + fact + ' ' + fact + ' Vendido em pacotes de 12 garrafas.',
+  });
+  assert.ok(item.linearDescription.endsWith(fact));
+  assert.equal(item.linearDescription.split(fact).length, 2);
+  assert.doesNotMatch(item.linearDescription, /melhor|12/);
+  const med = generateInitialFields(oral, '', 20, { description: 'Administre duas gotas por dia ao animal.' });
+  assert.doesNotMatch(med.linearDescription, /gotas/);
+});
