@@ -21,6 +21,7 @@ import {
   buildGoogleImagesUrl,
   buildTargetPhotoFilename,
   findOfficialPhotoForItem,
+  findProductDataForItem,
   loadPhotoFromManualUrl,
   fetchImageViaEdgeProxy,
   enrichBatchWithAi,
@@ -41,6 +42,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   let activeFilter = 'all'; // 'all' | 'pending' | 'ready' | 'alert'
   let searchQuery = '';
   let isSearchingBatch = false;
+  const searchingData = new Set();
   let cancelBatch = false;
 
   // Blobs/Files da sessão (NUNCA salvos no IndexedDB EditorImagensFicha)
@@ -296,11 +298,14 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-card-badges">
             <span class="badge ${wmsClass}" title="${escapeHtml(item.wmsReason || '')}">WMS: ${escapeHtml(item.wmsRule)}</span>
             ${item.sentToEditor ? '<span class="badge badge-green">No Editor ✓</span>' : ''}
+            ${item.gtin ? `<button type="button" class="btn btn-secondary btn-xs" data-action="search-data"
+              ${searchingData.has(item.id) ? 'disabled' : ''}>${searchingData.has(item.id) ? 'Buscando dados…' : 'Buscar dados'}</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" data-action="enrich-ai" title="Gerar textos e categoria com IA usando grounding real">Gerar com IA</button>
             <button type="button" class="btn btn-danger-ghost btn-xs" data-action="remove" title="Remover item">Remover</button>
           </div>
         </div>
 
+        ${item.grounding?.source ? `<div class="ficha-data-source">Dados de ${escapeHtml((item.grounding.sources || [item.grounding.source]).join(', '))}</div>` : ''}
         ${item.aiConflictAlert ? `<div class="ficha-conflict-banner"><strong>Conflito detectado pela IA:</strong> ${escapeHtml(item.aiConflictAlert)}</div>` : ''}
 
         <div class="ficha-card-body">
@@ -438,6 +443,31 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const data = savedProductData(item) || (matches.length === 1
         ? { officialTitle: matches[0].name, source: 'Catálogo GTIN' } : null);
       restoreMissingFields(item, erpLimit, data);
+    }
+  }
+
+  async function searchDataForSingle(item) {
+    if (searchingData.has(item.id)) return;
+    searchingData.add(item.id);
+    render();
+    try {
+      const data = await findProductDataForItem(item, { accessToken: getAccessToken?.() });
+      if (!items.includes(item)) return;
+      if (!data) {
+        notify('Nenhum catálogo retornou dados compatíveis com este GTIN e a descrição da ficha.', 'warning');
+        return;
+      }
+      item.grounding = data;
+      restoreMissingFields(item, erpLimit, data);
+      const fields = generateInitialFields(item.erpDescription, item.manufacturer, erpLimit, data);
+      applyFieldsToItem(item, fields, erpLimit);
+      await saveItem(item);
+      notify('Dados do catálogo aplicados à ficha.', 'success');
+    } catch {
+      notify('Não foi possível consultar os dados do produto.', 'warning');
+    } finally {
+      searchingData.delete(item.id);
+      render();
     }
   }
 
@@ -681,7 +711,9 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           erpLimit, accessToken: token,
           onSource: async (item, source) => {
             if (cancelBatch || !items.includes(item)) return;
-            if (restoreMissingFields(item, erpLimit, source)) await saveItem(item);
+            item.grounding = source;
+            restoreMissingFields(item, erpLimit, source);
+            await saveItem(item);
           },
         });
         for (const r of results) {
@@ -818,6 +850,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         linearDescription: 'Descrição Linear',
       };
       await copyText(item[field], labels[field] || field);
+    } else if (action === 'search-data') {
+      await searchDataForSingle(item);
     } else if (action === 'search-photo') {
       await searchPhotoForSingle(item);
     } else if (action === 'enrich-ai') {

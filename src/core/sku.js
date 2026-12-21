@@ -1,3 +1,11 @@
+// Catálogos VTEX também autorizados pela Edge Function.
+export const CATALOG_STORES = Object.freeze([
+  { name: 'Savegnago (EAN)', base: 'https://www.savegnago.com.br' },
+  { name: 'Bistek (EAN)', base: 'https://www.bistek.com.br' },
+  { name: 'Prezunic (EAN)', base: 'https://www.prezunic.com.br' },
+  { name: 'Drogaria Venancio (EAN)', base: 'https://www.drogariavenancio.com.br' },
+]);
+
 // Mesma normalização para o catálogo, a ficha local e a resposta do modelo.
 export function unitTitle(text) {
   return String(text || '')
@@ -14,9 +22,11 @@ export function measures(text) {
 }
 
 function identity(text) {
-  return unitTitle(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  let normalized = unitTitle(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\bmatte leao\b/.test(normalized)) normalized = normalized.replace(/\bmate\b/g, ' ');
+  return normalized
     .replace(/\b\d+(?:[.,]\d+)? (kg|g|ml|l)\b/g, '')
-    .replace(/\b(embalagem|energetico|energy|bebida|cha|de|da|do|com|em|sabor|versao|linha|lata|lt|pet|garrafa|ml)\b/g, ' ')
+    .replace(/\b(embalagem|energetico|energy|bebida|cha|pronto|de|da|do|com|em|sabor|versao|linha|lata|lt|pet|garrafa|ml)\b/g, ' ')
     .match(/[a-z0-9]+/g) || [];
 }
 
@@ -29,7 +39,7 @@ export function matchesSkuName(query, title) {
     sizes.every(s => found.includes(s)) && (!sizes.length || found.every(s => sizes.includes(s)));
 }
 
-function container(text) {
+export function packageType(text) {
   const value = unitTitle(text);
   if (/\blata\b|\blt\s+\d/i.test(value)) return 'lata';
   if (/\bpet\s+\d|\bgarrafa pet\b|\d\s*(?:ml|l)\s+pet\b/i.test(value)) return 'pet';
@@ -38,8 +48,8 @@ function container(text) {
 
 export function conflictsWithSku(query, title) {
   const sizes = measures(query);
-  const pack = container(query);
-  const other = container(title);
+  const pack = packageType(query);
+  const other = packageType(title);
   return Boolean((pack && other && pack !== other) ||
     (sizes.length && measures(title).some(size => !sizes.includes(size))));
 }

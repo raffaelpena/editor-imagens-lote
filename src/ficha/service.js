@@ -52,6 +52,14 @@ function catalogLookup(options) {
   };
 }
 
+export function findProductDataForItem(item, options = {}) {
+  return lookupProductData(item.gtin, {
+    fetchImpl: options.fetchImpl,
+    lookupCatalog: catalogLookup(options),
+    expectedSku: item.erpDescription,
+  });
+}
+
 /**
  * Busca a foto oficial real do produto via src/core/image-fetcher.js
  * e executa conferência de compatibilidade de peso e variante contra a Descrição ERP.
@@ -201,14 +209,23 @@ export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken
     throw new Error('AUTH_REQUIRED');
   }
   const rows = batchItems.slice(0, 10);
-  const lookupCatalog = catalogLookup({ accessToken, fetchImpl });
-  const sources = await Promise.all(rows.map(it => {
-    if (it.erpDescription) return it.grounding || null;
-    return savedProductData(it) || (it.gtin ? lookupProductData(it.gtin, { fetchImpl, lookupCatalog }) : null);
-  }));
+  const sources = [];
+  const catalogRequests = new Map();
+  function sourceFor(item) {
+    const saved = savedProductData(item);
+    if (saved || !item.gtin) return saved;
+    const key = JSON.stringify([item.gtin, item.erpDescription]);
+    if (!catalogRequests.has(key)) {
+      catalogRequests.set(key, findProductDataForItem(item, { accessToken, fetchImpl }));
+    }
+    return catalogRequests.get(key);
+  }
+  for (let start = 0; start < rows.length; start += 2) {
+    sources.push(...await Promise.all(rows.slice(start, start + 2).map(sourceFor)));
+  }
   if (onSource) {
     for (const [index, source] of sources.entries()) {
-      if (source?.officialTitle && !rows[index].erpDescription) await onSource(rows[index], source);
+      if (source?.officialTitle) await onSource(rows[index], source);
     }
   }
   const payload = {

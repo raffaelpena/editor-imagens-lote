@@ -1,3 +1,5 @@
+import { CATALOG_STORES } from '../../../src/core/sku.js';
+import { lookupProductData } from '../../../src/core/image-fetcher.js';
 import { PET_CATEGORIES } from '../../../src/ficha/categories.js';
 import { validateAiFields } from '../../../src/ficha/model.js';
 // Supabase Edge Function: ecommerce-enrich
@@ -95,61 +97,6 @@ function stripHtml(html: string): string {
     .replace(/\s+/g, ' ')
     .replace(/\.\s*\./g, '.')
     .trim();
-}
-
-async function fetchServerGrounding(gtin: string) {
-  if (!/^\d{8,14}$/.test(gtin)) return null;
-  // 1. Cobasi VTEX API por EAN
-  try {
-    const r = await fetch(
-      `https://www.cobasi.com.br/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(gtin)}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(7000) }
-    );
-    if (r.ok) {
-      const data = await r.json();
-      const prod = Array.isArray(data) ? data.find(product =>
-        product.items?.some((item: { ean?: string }) => item.ean === gtin)) : null;
-      if (prod) {
-        const sku = prod.items.find((item: { ean?: string }) => item.ean === gtin);
-        const attributes: Record<string, string> = {};
-        for (const key of Array.isArray(prod.allSpecifications) ? prod.allSpecifications : []) {
-          if (Array.isArray(prod[key]) && prod[key].length) {
-            attributes[key] = prod[key].map((v: string) => stripHtml(v)).join(', ').slice(0, 300);
-          }
-        }
-        return {
-          officialTitle: sku?.nameComplete || [prod.productTitle || prod.productName, sku?.name].filter(Boolean).join(' '),
-          brand: prod.brand || '',
-          description: stripHtml(prod.description || prod.metaTagDescription || '').slice(0, 1800),
-          attributes,
-        };
-      }
-    }
-  } catch {
-    // fallback
-  }
-
-  // 2. OpenPetFoodFacts
-  try {
-    const r = await fetch(`https://world.openpetfoodfacts.org/api/v0/product/${encodeURIComponent(gtin)}.json`, {
-      signal: AbortSignal.timeout(6000),
-    });
-    if (r.ok) {
-      const d = await r.json();
-      if (d?.status === 1 && d.product && [d.code, d.product.code].every(code => !code || String(code) === gtin)) {
-        return {
-          officialTitle: d.product.product_name_pt || d.product.product_name || '',
-          brand: d.product.brands || '',
-          description: String(d.product.generic_name_pt || d.product.ingredients_text_pt || '').slice(0, 1200),
-          attributes: d.product.quantity ? { Quantidade: d.product.quantity } : {},
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  return null;
 }
 
 const SYSTEM_PROMPT = `Você é um especialista sênior em cadastro de produtos pet para e-commerce e cupom fiscal/PDV brasileiro.
@@ -264,7 +211,7 @@ Deno.serve(async (request) => {
   if (action === 'lookup-sku') {
     const { gtin, store } = body;
     if (typeof gtin !== 'string' || !/^\d{8,14}$/.test(gtin) ||
-        !['https://www.savegnago.com.br', 'https://www.bistek.com.br'].includes(store)) {
+        !CATALOG_STORES.some(entry => entry.base === store)) {
       return jsonResp(request, 400, { error: 'GTIN ou loja inválida.' });
     }
     try {
@@ -274,10 +221,11 @@ Deno.serve(async (request) => {
       if (!response.ok) throw new Error();
       const products = await response.json();
       for (const product of products) {
-        const sku = product.items?.find((row: { ean?: string; images?: unknown[] }) => row.ean === gtin && row.images?.length);
+        const sku = product.items?.find((row: { ean?: string; images?: unknown[] }) => row.ean === gtin);
         if (sku) {
           return jsonResp(request, 200, [{
             productName: product.productName, brand: product.brand,
+            description: stripHtml(product.description || product.metaTagDescription || '').slice(0, 1800),
             items: [{ ean: gtin, name: sku.name, nameComplete: sku.nameComplete, images: sku.images }],
           }]);
         }
@@ -345,7 +293,7 @@ Deno.serve(async (request) => {
     for (const it of rawItems) {
       let grounding = it.grounding || null;
       if ((!grounding || !grounding.officialTitle) && it.gtin) {
-        const fetched = await fetchServerGrounding(String(it.gtin));
+        const fetched = await lookupProductData(String(it.gtin), { expectedSku: String(it.erpDesc || '') });
         if (fetched) grounding = fetched;
       }
       prepared.push({

@@ -1,4 +1,4 @@
-import { matchesSkuName, measures, conflictsWithSku, plausibleSkuName } from './sku.js';
+import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
 // - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
@@ -560,6 +560,7 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
       }
       const grounding = {
         officialTitle: title,
+        source: ep.name,
         brand: cleanText(p.brands || ''),
         description: cleanText(p.generic_name_pt || p.ingredients_text_pt || p.ingredients_text || '').slice(0, 1200),
         attributes: {
@@ -585,48 +586,70 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
  * Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) via CORS JSON wrapper fallback.
  * Runs only if primary CORS-native catalogs fail or return a placeholder (e.g. Example 4: 7891000332382).
  */
-async function searchSecondaryVtexByEan(ean, fetchImpl, lookupCatalog) {
-  const stores = [
-    { name: 'Savegnago (EAN)', base: 'https://www.savegnago.com.br' },
-    { name: 'Bistek (EAN)', base: 'https://www.bistek.com.br' },
-  ];
-
-  for (const store of stores) {
-    const targetUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`;
-    const wrapped = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
-    try {
-      const direct = await lookupCatalog?.(ean, store.base) ?? await fetchJsonSafe(targetUrl, fetchImpl);
-      const envelope = Array.isArray(direct) ? null : await fetchJsonSafe(wrapped, fetchImpl);
-      const data = Array.isArray(direct) ? direct : JSON.parse(envelope?.contents || '[]');
-      if (!Array.isArray(data) || data.length === 0) continue;
-
-      for (const prod of data) {
-        for (const item of prod.items || []) {
-          if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
-            return {
-              source: store.name,
-              title: skuTitle(prod, item),
-              candidates: selectBestFrontImage(item.images, ean),
-              grounding: extractVtexGrounding(prod, item),
-            };
-          }
-        }
-      }
-    } catch {
-      // Ignore timeout / network errors on secondary fallback
+async function searchVtexStore(store, ean, fetchImpl, lookupCatalog, metadataOnly = false) {
+  const targetUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`;
+  try {
+    let data = await lookupCatalog?.(ean, store.base) ?? await fetchJsonSafe(targetUrl, fetchImpl);
+    if (!Array.isArray(data) && !metadataOnly) {
+      const envelope = await fetchJsonSafe(`https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`, fetchImpl);
+      data = JSON.parse(envelope?.contents || '[]');
     }
+    if (!Array.isArray(data)) return null;
+    for (const prod of data) {
+      for (const item of prod.items || []) {
+        if (item.ean !== ean) continue;
+        const candidates = selectBestFrontImage(item.images, ean);
+        if (!metadataOnly && !candidates.length) continue;
+        const grounding = extractVtexGrounding(prod, item);
+        return {
+          source: store.name,
+          title: grounding.officialTitle,
+          candidates,
+          grounding: { ...grounding, source: store.name },
+        };
+      }
+    }
+  } catch {
+    // Outra fonte ainda pode ter o SKU.
   }
   return null;
 }
 
-export async function lookupProductData(ean, { fetchImpl = globalThis.fetch, lookupCatalog } = {}) {
+export async function lookupProductData(ean, { fetchImpl = globalThis.fetch, lookupCatalog, expectedSku = '' } = {}) {
   if (!EAN_RE.test(ean)) return null;
-  const primary = await searchCobasiByEan(ean, fetchImpl, true);
-  if (primary?.grounding?.officialTitle) return primary.grounding;
-  const facts = await searchOpenFactsByEan(ean, fetchImpl);
-  if (facts.grounding?.officialTitle) return facts.grounding;
-  const secondary = await searchSecondaryVtexByEan(ean, fetchImpl, lookupCatalog);
-  return secondary?.grounding || null;
+  const [primary, facts, ...stores] = await Promise.all([
+    searchCobasiByEan(ean, fetchImpl, true),
+    searchOpenFactsByEan(ean, fetchImpl),
+    ...CATALOG_STORES.map(store => searchVtexStore(store, ean, fetchImpl, lookupCatalog, true)),
+  ]);
+  const candidates = [
+    primary && { ...primary.grounding, source: primary.source },
+    facts.grounding,
+    ...stores.map(result => result?.grounding),
+  ].filter(data => {
+    if (!data?.officialTitle) return false;
+    const title = catalogReference(data);
+    return !expectedSku || !conflictsWithSku(expectedSku, title) && matchesSkuName(expectedSku, title);
+  });
+  // Com o mesmo GTIN, prefira um registro que confirme a apresentação.
+  const expectedPack = packageType(expectedSku);
+  const primaryData = candidates.find(data => {
+    const pack = packageType(data.officialTitle);
+    return pack && (!expectedPack || pack === expectedPack);
+  }) || candidates[0];
+  if (!primaryData) return null;
+  const primaryTitle = catalogReference(primaryData);
+  const sources = candidates.filter(data => {
+    if (data === primaryData) return false;
+    const title = catalogReference(data);
+    return !conflictsWithSku(primaryTitle, title) &&
+      matchesSkuName(primaryTitle, title) && matchesSkuName(title, primaryTitle);
+  });
+  return { ...primaryData, sources: [primaryData.source, ...sources.map(data => data.source)].filter(Boolean) };
+}
+
+function catalogReference(data) {
+  return [data.brand, data.officialTitle, data.attributes?.Quantidade].filter(Boolean).join(' ');
 }
 
 /**
@@ -736,8 +759,8 @@ export async function searchProductImage(query, options = {}) {
 
     // 3. Prefer a catalog SKU with its own title over a bare CDN URL.
     if (options.enableSecondaryVtex !== false) {
-      const secondary = await searchSecondaryVtexByEan(ean, fetchImpl, options.lookupCatalog);
-      if (secondary?.candidates?.length) {
+      const stores = await Promise.all(CATALOG_STORES.map(store => searchVtexStore(store, ean, fetchImpl, options.lookupCatalog)));
+      for (const secondary of stores.filter(Boolean)) {
         const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title, secondary.grounding);
         if (hit) return hit;
       }

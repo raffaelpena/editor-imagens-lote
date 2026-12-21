@@ -581,3 +581,22 @@ test('GTIN com marca e quantidade separadas recupera a medida sem inventar embal
   assert.match(fields.linearDescription, /Guaraná.*300 ml/);
   assert.doesNotMatch(fields.linearDescription, /garrafa|PET|lata/i);
 });
+
+test('busca multifuente por GTIN ignora variante incompatível e identifica confirmação independente', async () => {
+  const { findProductDataForItem } = await import('../src/ficha/service.js');
+  const item = createFichaItem({ gtin: '7891098042569', erpDescription: 'MATTE LEAO GUARANA PET 300ML' });
+  const data = await findProductDataForItem(item, {
+    accessToken: 'test',
+    fetchImpl: async (url, opts) => {
+      if (url.includes('ecommerce-enrich')) {
+        const { store } = JSON.parse(opts.body);
+        const name = store.includes('prezunic') ? 'Matte Leão Guaraná PET 300 ml'
+          : store.includes('venancio') ? 'Matte Leão Guaraná 300 ml' : 'Matte Leão Guaraná 473 ml';
+        return Response.json([{ items: [catalogItem('Outro', '7898770420035'), catalogItem(name, item.gtin)] }]);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  assert.equal(data.officialTitle, 'Matte Leão Guaraná PET 300 ml');
+  assert.deepEqual(data.sources, ['Prezunic (EAN)', 'Drogaria Venancio (EAN)']);
+});

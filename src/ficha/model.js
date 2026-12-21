@@ -431,7 +431,9 @@ export function productReference(erpDescription, grounding) {
   const quantity = unitTitle(grounding?.attributes?.Quantidade).match(/\b\d+(?:[.,]\d+)? (?:kg|g|ml|l)\b/);
   if (quantity && !measures(title).length) title += ' ' + quantity[0];
   const brand = cleanText(grounding?.brand);
-  if (asciiUpper(brand) === 'MATTE LEAO' && /^ch[aá] ma[t]+e /i.test(title)) {
+  if (/^ch[aá] ma[t]+e matte le[aã]o /i.test(title)) {
+    title = title.replace(/^ch[aá] ma[t]+e /i, '');
+  } else if (asciiUpper(brand) === 'MATTE LEAO' && /^ch[aá] ma[t]+e /i.test(title)) {
     title = title.replace(/^ch[aá] ma[t]+e (?:com )?/i, 'Matte Leão ');
   } else if (/^ch[aá] (?:pronto )?le[aã]o\b/i.test(title)) {
     title = title.replace(/^ch[aá] (?:pronto )?le[aã]o\b/i, 'Matte Leão');
@@ -479,7 +481,7 @@ export function generateInitialFields(erpDescription, manufacturerHint = '', erp
   const unit = presentation(raw);
   const sizes = measures(raw);
   const title = stripPackFromTitle(grounding?.officialTitle || '');
-  const reference = [grounding?.brand, title, grounding?.attributes?.Quantidade].filter(Boolean).join(' ');
+  const reference = productReference('', grounding);
   const wrongSize = sizes.length && measures(reference).some(m => !sizes.includes(m));
   const fromCatalog = raw && raw === productReference('', grounding);
   if (wrongSize || conflictsWithSku(raw, title) || (!fromCatalog && unit && title && !matchesSkuName(raw, reference))) grounding = null;

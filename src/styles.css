@@ -1873,3 +1873,9 @@ input[type="color"] {
 .recent-item.active { background: var(--primary-soft); border-color: var(--border); }
 .recent-item-name,
 .sidebar .btn-ghost:hover { color: var(--sidebar-text); }
+
+.ficha-data-source {
+  padding: 0.5rem 0.875rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
