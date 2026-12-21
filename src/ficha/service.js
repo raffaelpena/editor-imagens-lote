@@ -1,11 +1,12 @@
 import { matchesSkuName, conflictsWithSku } from '../core/sku.js';
-import { validateAiFields } from './model.js';
+import { validateAiFields, savedProductData, productReference } from './model.js';
 // Serviço de busca de fotos reais, conferência de peso/variante e preparo de arquivo <COD_SIG>.jpg para o Editor em Lote
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../cloud/config.js';
 import { sanitizeFilenamePart } from '../core/rules.js';
 import {
   searchProductImage,
+  lookupProductData,
   fetchAndValidateImage,
   isLowResolution,
 } from '../core/image-fetcher.js';
@@ -29,13 +30,9 @@ export function buildGoogleImagesUrl(item) {
   return `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(parts.join(' '))}`;
 }
 
-/**
- * Busca a foto oficial real do produto via src/core/image-fetcher.js
- * e executa conferência de compatibilidade de peso e variante contra a Descrição ERP.
- */
-export async function findOfficialPhotoForItem(item, options = {}) {
+function catalogLookup(options) {
   // Alguns catálogos VTEX bloqueiam consultas diretas pelo navegador.
-  const lookupCatalog = async (gtin, store) => {
+  return async (gtin, store) => {
     if (!options.accessToken) return null;
     try {
       const response = await (options.fetchImpl || fetch)(SUPABASE_URL + '/functions/v1/ecommerce-enrich', {
@@ -53,6 +50,14 @@ export async function findOfficialPhotoForItem(item, options = {}) {
       return null;
     }
   };
+}
+
+/**
+ * Busca a foto oficial real do produto via src/core/image-fetcher.js
+ * e executa conferência de compatibilidade de peso e variante contra a Descrição ERP.
+ */
+export async function findOfficialPhotoForItem(item, options = {}) {
+  const lookupCatalog = catalogLookup(options);
   const res = await searchProductImage(
     {
       ean: item.gtin,
@@ -120,7 +125,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     photoCompatDetails: details,
     photoCandidates: res.candidates || [],
     photoCandidateIndex: res.candidateIndex ?? 0,
-    grounding: uncertain || compat.status === 'mismatch' ? null : res.grounding || null,
+    grounding: inferred || compat.status === 'mismatch' || (expected && uncertain) ? null : res.grounding || null,
     file,
   };
 }
@@ -191,21 +196,31 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
 /**
  * Envia um bloco de até 10 itens para a Edge Function ecommerce-enrich (Gemini Structured Outputs).
  */
-export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken, fetchImpl = globalThis.fetch } = {}) {
+export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken, fetchImpl = globalThis.fetch, onSource } = {}) {
   if (!accessToken) {
     throw new Error('AUTH_REQUIRED');
   }
   const rows = batchItems.slice(0, 10);
+  const lookupCatalog = catalogLookup({ accessToken, fetchImpl });
+  const sources = await Promise.all(rows.map(it => {
+    if (it.erpDescription) return it.grounding || null;
+    return savedProductData(it) || (it.gtin ? lookupProductData(it.gtin, { fetchImpl, lookupCatalog }) : null);
+  }));
+  if (onSource) {
+    for (const [index, source] of sources.entries()) {
+      if (source?.officialTitle && !rows[index].erpDescription) await onSource(rows[index], source);
+    }
+  }
   const payload = {
     action: 'enrich',
-    items: rows.map((it) => ({
+    items: rows.map((it, index) => ({
       // O identificador da linha é único mesmo em importações com SIG repetido.
       codSig: it.id || it.codSig,
       gtin: it.gtin || '',
-      erpDesc: it.erpDescription || '',
+      erpDesc: productReference(it.erpDescription, sources[index]),
       erpMaxChars: erpLimit,
       wmsRule: it.wmsRule || '',
-      grounding: it.grounding || null,
+      grounding: sources[index],
     })),
   };
 
@@ -231,7 +246,7 @@ export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken
     pending.delete(result.codSig);
     const input = payload.items[index];
     const fields = validateAiFields(result, input.erpDesc, erpLimit, input.grounding);
-    return [{ ...fields, itemId: rows[index].id, codSig: rows[index].codSig || input.codSig }];
+    return [{ ...fields, grounding: input.grounding, itemId: rows[index].id, codSig: rows[index].codSig || input.codSig }];
   });
 }
 

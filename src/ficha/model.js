@@ -184,6 +184,15 @@ function presentation(desc, officialTitle = '') {
     .replace(/\bgarrafa\s+pet\b/gi, 'PET')
     .replace(/(\d+(?:[.,]\d+)? (?:ml|l))\s+(lata|pet)$/i, '$2 $1')
     .replace(/^(?:energ[eé]tico (?=monster\b)|ch[aá] (?=matte le[aã]o\b))/i, '');
+  const tea = raw.match(/^matte le[aã]o (.+?) (\d+(?:[.,]\d+)? (?:ml|l))$/i);
+  if (tea && !/\b(pet|lata|lt)\b/i.test(tea[1])) {
+    const flavor = titleCasePt(tea[1].replace(/guarana\b/i, 'Guaraná'));
+    return {
+      name: 'Chá Matte Leão ' + flavor + ' ' + tea[2],
+      description: 'O chá Matte Leão vem na versão ' + flavor + '. Cada embalagem contém ' + tea[2] + '.',
+      coupon: asciiUpper('Matte Leão ' + flavor),
+    };
+  }
   const drink = raw.match(/^(.+?)\s+(lt|lata|pet)\s+(\d+(?:[.,]\d+)? (?:ml|l))$/i);
   if (drink) {
     const [, baseName, pack, size] = drink;
@@ -413,22 +422,75 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
     .trim();
 }
 
+// A descrição de origem continua intacta. A referência comercial pode vir do
+// título e da quantidade do mesmo GTIN, inclusive quando não há foto.
+export function productReference(erpDescription, grounding) {
+  if (cleanText(erpDescription)) return cleanText(erpDescription);
+  let title = stripPackFromTitle(grounding?.officialTitle);
+  if (!title) return '';
+  const quantity = unitTitle(grounding?.attributes?.Quantidade).match(/\b\d+(?:[.,]\d+)? (?:kg|g|ml|l)\b/);
+  if (quantity && !measures(title).length) title += ' ' + quantity[0];
+  const brand = cleanText(grounding?.brand);
+  if (asciiUpper(brand) === 'MATTE LEAO' && /^ch[aá] ma[t]+e /i.test(title)) {
+    title = title.replace(/^ch[aá] ma[t]+e (?:com )?/i, 'Matte Leão ');
+  } else if (/^ch[aá] (?:pronto )?le[aã]o\b/i.test(title)) {
+    title = title.replace(/^ch[aá] (?:pronto )?le[aã]o\b/i, 'Matte Leão');
+  } else if (brand && !asciiUpper(title).includes(asciiUpper(brand))) {
+    title = brand + ' ' + title;
+  }
+  return title.replace(/\s+(\d+(?:[.,]\d+)? (?:ml|l))\s+(pet|lata)\s+(.+)$/i, ' $3 $2 $1');
+}
+
+function categoryFor(raw, unit) {
+  if (!raw) return '';
+  const key = asciiUpper(raw);
+  if (/\b(CHA|MATTE LEAO)\b/.test(key)) return 'Bebidas > Chás';
+  if (/\b(ENERGETICO|MONSTER)\b/.test(key)) return 'Bebidas > Energéticos';
+  if (/\b(SUCO|REFRIGERANTE|ISOTONICO)\b/.test(key)) return 'Bebidas > Outras bebidas';
+  if (unit) return '';
+  if (suggestCategory(raw) === 'Cães > Rações > Ração Seca' && !/\b(CAO|CAES|DOG|RACAO|CANINO)\b/.test(key) && !detectManufacturer(raw)) return '';
+  return suggestCategory(raw);
+}
+
+export function savedProductData(item) {
+  if (item.grounding?.officialTitle) return item.grounding;
+  if (!item.gtin || !item.photoTitle || item.photoStatus === 'mismatch') return null;
+  if (!/\(EAN\)$|^Open(?:Pet)?FoodFacts$/.test(item.photoSource)) return null;
+  return { officialTitle: item.photoTitle, source: item.photoSource };
+}
+
+export function restoreMissingFields(item, limit, grounding = savedProductData(item)) {
+  if (item.erpDescription || !grounding?.officialTitle) return false;
+  item.grounding = grounding;
+  const fields = generateInitialFields('', '', limit, grounding);
+  for (const key of ['manufacturer','ecommerceName','erpShortName','linearDescription']) {
+    if (item[key] || item.lockedFields?.[key]) continue;
+    item[key] = fields[key];
+  }
+  if (!item.lockedFields?.category && (!item.category || (fields.category && !item.category.startsWith('Bebidas')))) {
+    item.category = fields.category;
+  }
+  if (/ausência de descrição ERP|sem descrição ERP|falta de descrição ERP/i.test(item.aiConflictAlert)) item.aiConflictAlert = '';
+  return true;
+}
+
 export function generateInitialFields(erpDescription, manufacturerHint = '', erpLimit = DEFAULT_ERP_NAME_LIMIT, grounding = null) {
-  const raw = cleanText(erpDescription);
+  const raw = productReference(erpDescription, grounding);
   const unit = presentation(raw);
   const sizes = measures(raw);
   const title = stripPackFromTitle(grounding?.officialTitle || '');
   const reference = [grounding?.brand, title, grounding?.attributes?.Quantidade].filter(Boolean).join(' ');
   const wrongSize = sizes.length && measures(reference).some(m => !sizes.includes(m));
-  if (wrongSize || conflictsWithSku(raw, title) || (unit && title && !matchesSkuName(raw, reference))) grounding = null;
+  const fromCatalog = raw && raw === productReference('', grounding);
+  if (wrongSize || conflictsWithSku(raw, title) || (!fromCatalog && unit && title && !matchesSkuName(raw, reference))) grounding = null;
   const officialTitle = grounding ? title : '';
   const brand = cleanText(grounding?.brand || '') || cleanText(manufacturerHint) || detectManufacturer(raw);
 
-  const ecommerceName = buildEcommerceNameFromGrounding(officialTitle, raw);
+  const ecommerceName = buildEcommerceNameFromGrounding(fromCatalog ? '' : officialTitle, raw);
   const manufacturer = officialTitle || brand || (unit ? ecommerceName : '');
-  const category = unit ? '' : suggestCategory(`${officialTitle} ${raw}`);
-  const wms = classifyWmsRule(raw, brand);
-  const erpShortName = formatErpShortName(officialTitle || expandCommonAbbreviations(raw), raw, erpLimit);
+  const category = categoryFor(cleanText(officialTitle + ' ' + raw), unit);
+  const wms = classifyWmsRule(erpDescription, brand);
+  const erpShortName = formatErpShortName((!fromCatalog && officialTitle) || expandCommonAbbreviations(raw), raw, erpLimit);
   const linearDescription = buildLinearDescription(ecommerceName, manufacturer, raw, grounding);
 
   return {
@@ -446,6 +508,7 @@ export function generateInitialFields(erpDescription, manufacturerHint = '', erp
 // Usado na Edge Function e no cliente (inclusive com versões antigas da função).
 export function validateAiFields(result, raw, limit, grounding = null) {
   const local = generateInitialFields(raw, '', limit, grounding);
+  raw = productReference(raw, grounding);
   const unit = presentation(raw);
   const desc = cleanText(result.descricao_linear).replace(/\s+/g, ' ');
   const sentences = desc.split(/(?<=[.!?])\s+/);
@@ -459,10 +522,10 @@ export function validateAiFields(result, raw, limit, grounding = null) {
     word.length < 4 || evidence.includes(word) || /^(SABOR|VERSAO|APRESENTACAO|APRESENTADO|CONTEM|CADA|PRODUTO|EMBALAGEM|LINHA|VENDIDO|UNIDADE|BEBIDA)$/.test(word));
   const goodCopy = !medical && supported && valid(desc) && sentences.length >= 2 && sentences.length <= 4
     && isProductFact(desc) && new Set(sentences.map(asciiUpper)).size === sentences.length
-    && (!unit || (/garrafa PET/i.test(unit.name) ? /pet/i : /lata/i).test(desc));
+    && (!unit || (/garrafa PET/i.test(unit.name) ? /pet/i : /lata/i.test(unit.name) ? /lata/i : /embalagem/i).test(desc));
   return {
     ...result,
-    categoria: unit ? local.category : result.categoria,
+    categoria: !raw || unit || local.category.startsWith('Bebidas') ? local.category : result.categoria,
     nome_ecommerce: medical || unit || !valid(result.nome_ecommerce) ? local.ecommerceName : result.nome_ecommerce,
     nome_fabricante: grounding?.officialTitle || medical || !valid(result.nome_fabricante)
       ? local.manufacturer : result.nome_fabricante,
@@ -481,7 +544,7 @@ export function applyFieldsToItem(item, nextFields, erpLimit = DEFAULT_ERP_NAME_
     if (respectLocks && locks[key]) continue;
     if (typeof nextFields[key] === 'string' && nextFields[key].trim()) {
       item[key] = key === 'erpShortName'
-        ? formatErpShortName(presentation(item.erpDescription) && item.grounding?.officialTitle || nextFields[key], item.erpDescription, erpLimit)
+        ? formatErpShortName(presentation(item.erpDescription) && item.grounding?.officialTitle || nextFields[key], productReference(item.erpDescription, item.grounding), erpLimit)
         : nextFields[key].trim();
     }
   }

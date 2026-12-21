@@ -1216,7 +1216,7 @@ function editorSuite(offline) {
     })()`}, sessionId);
     try {
       await cdp.send('Page.reload', {}, sessionId);
-      await until('typeof cloudFixture !== "undefined" && typeof accountForm.onsubmit === "function"');
+      await until('typeof cloudFixture !== "undefined" && typeof document.getElementById("accountForm")?.onsubmit === "function"');
       await evaluate(`(async () => {
         const {openSyncQueue} = await import('./src/cloud/sync-queue.js');
         const {scopedRecords} = await import('./src/cloud/sync-records.js');

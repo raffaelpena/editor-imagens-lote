@@ -476,7 +476,7 @@ function extractVtexGrounding(prod, item) {
 /**
  * Searches Cobasi VTEX public catalog API (CORS-enabled: Access-Control-Allow-Origin: *) by exact EAN.
  */
-async function searchCobasiByEan(ean, fetchImpl) {
+async function searchCobasiByEan(ean, fetchImpl, metadataOnly = false) {
   const data = await fetchJsonSafe(
     `https://www.cobasi.com.br/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`,
     fetchImpl
@@ -486,7 +486,7 @@ async function searchCobasiByEan(ean, fetchImpl) {
   // Prefer the exact SKU matching EAN
   for (const prod of data) {
     for (const item of prod.items || []) {
-      if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
+      if (item.ean === ean && (metadataOnly || (Array.isArray(item.images) && item.images.length > 0))) {
         return {
           source: 'Cobasi (EAN)',
           title: skuTitle(prod, item),
@@ -617,6 +617,16 @@ async function searchSecondaryVtexByEan(ean, fetchImpl, lookupCatalog) {
     }
   }
   return null;
+}
+
+export async function lookupProductData(ean, { fetchImpl = globalThis.fetch, lookupCatalog } = {}) {
+  if (!EAN_RE.test(ean)) return null;
+  const primary = await searchCobasiByEan(ean, fetchImpl, true);
+  if (primary?.grounding?.officialTitle) return primary.grounding;
+  const facts = await searchOpenFactsByEan(ean, fetchImpl);
+  if (facts.grounding?.officialTitle) return facts.grounding;
+  const secondary = await searchSecondaryVtexByEan(ean, fetchImpl, lookupCatalog);
+  return secondary?.grounding || null;
 }
 
 /**

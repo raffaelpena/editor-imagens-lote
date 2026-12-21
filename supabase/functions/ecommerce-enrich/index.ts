@@ -1,3 +1,4 @@
+import { PET_CATEGORIES } from '../../../src/ficha/categories.js';
 import { validateAiFields } from '../../../src/ficha/model.js';
 // Supabase Edge Function: ecommerce-enrich
 // Ações:
@@ -11,32 +12,7 @@ const ALLOWED_ORIGINS = [
   'http://127.0.0.1',
 ];
 
-const PET_CATEGORIES = [
-  'Cães > Rações > Ração Seca',
-  'Cães > Rações > Ração Úmida',
-  'Cães > Petiscos e Ossinhos',
-  'Cães > Higiene > Tapetes e Fraldas',
-  'Cães > Higiene > Banho e Limpeza',
-  'Cães > Acessórios e Brinquedos',
-  'Cães > Farmácia e Cuidados',
-  'Gatos > Rações > Ração Seca',
-  'Gatos > Rações > Ração Úmida',
-  'Gatos > Petiscos e Ossinhos',
-  'Gatos > Higiene > Areias e Granulados Sanitários',
-  'Gatos > Higiene > Banho e Limpeza',
-  'Gatos > Acessórios e Brinquedos',
-  'Gatos > Farmácia e Cuidados',
-  'Aves > Sementes e Alimentos',
-  'Aves > Acessórios e Brinquedos',
-  'Aves > Farmácia e Cuidados',
-  'Roedores > Rações > Ração Seca',
-  'Roedores > Higiene > Areias e Granulados Sanitários',
-  'Roedores > Acessórios e Brinquedos',
-  'Roedores > Farmácia e Cuidados',
-  'Peixes > Alimentos e Rações',
-  'Peixes > Acessórios e Brinquedos',
-  'Peixes > Farmácia e Cuidados',
-];
+
 
 const ALLOWED_EXACT_HOSTS = [
   'cobasi.vteximg.com.br',

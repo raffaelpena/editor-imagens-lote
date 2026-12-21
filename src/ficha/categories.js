@@ -1,6 +1,9 @@
 // Árvore fixa de categorias de e-commerce pet e classificador determinístico
 
 export const PET_CATEGORIES = Object.freeze([
+  'Bebidas > Chás',
+  'Bebidas > Energéticos',
+  'Bebidas > Outras bebidas',
   // Cães
   'Cães > Rações > Ração Seca',
   'Cães > Rações > Ração Úmida',

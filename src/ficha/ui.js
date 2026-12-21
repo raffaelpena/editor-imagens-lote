@@ -10,6 +10,8 @@ import {
   parseBatchFichaLines,
   createFichaItem,
   generateInitialFields,
+  restoreMissingFields,
+  savedProductData,
   applyFieldsToItem,
   getItemOverallStatus,
   buildFichaCsv,
@@ -289,7 +291,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-card-ids">
             ${item.codSig ? `<span class="ficha-code-pill">SIG: <strong>${escapeHtml(item.codSig)}</strong></span>` : ''}
             ${item.gtin ? `<span class="ficha-code-pill">GTIN: <strong>${escapeHtml(item.gtin)}</strong></span>` : ''}
-            <span class="ficha-erp-orig" title="Descrição ERP original">${escapeHtml(item.erpDescription || 'Sem descrição ERP')}</span>
+            <span class="ficha-erp-orig">${escapeHtml(item.erpDescription || item.grounding?.officialTitle || 'Use Buscar foto ou informe a descrição ERP')}</span>
           </div>
           <div class="ficha-card-badges">
             <span class="badge ${wmsClass}" title="${escapeHtml(item.wmsReason || '')}">WMS: ${escapeHtml(item.wmsRule)}</span>
@@ -422,6 +424,23 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     if (storage) await storage.putItem(item);
   }
 
+  async function recoverCatalogFields(rows) {
+    const missing = rows.filter(it => it.gtin && !it.erpDescription);
+    if (!missing.length) return;
+    let catalog = [];
+    try {
+      catalog = await listCatalogProducts?.() || [];
+    } catch {
+      // O catálogo é opcional e não deve impedir a abertura das fichas salvas.
+    }
+    for (const item of missing) {
+      const matches = catalog.filter(p => p.gtins?.includes(item.gtin) && p.name);
+      const data = savedProductData(item) || (matches.length === 1
+        ? { officialTitle: matches[0].name, source: 'Catálogo GTIN' } : null);
+      restoreMissingFields(item, erpLimit, data);
+    }
+  }
+
   async function searchPhotoForSingle(item) {
     const hasPhoto = () => sessionPhotos.has(item.id) || !!item.photoUrl;
     const manual = () => hasPhoto() && (item.photoManual || /manual|Arquivo|Ctrl\+V/i.test(item.photoSource));
@@ -452,6 +471,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoCandidateIndex = res.photoCandidateIndex;
       if (res.grounding) {
         item.grounding = res.grounding;
+        restoreMissingFields(item, erpLimit);
         const upgraded = generateInitialFields(item.erpDescription, item.manufacturer, erpLimit, res.grounding);
         applyFieldsToItem(item, upgraded, erpLimit, { respectLocks: true });
       }
@@ -538,6 +558,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       return;
     }
     const created = parsed.map((row) => createFichaItem(row, erpLimit));
+    await recoverCatalogFields(created);
     items = [...created, ...items];
     if (storage) await storage.putMany(created);
     dom.batchInput.value = '';
@@ -656,7 +677,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         const chunk = targetItems.slice(start, start + chunkSize);
         dom.progressLabel.textContent = `Enriquecendo com IA (${Math.min(start + chunk.length, targetItems.length)}/${targetItems.length})...`;
 
-        const results = await enrichBatchWithAi(chunk, { erpLimit, accessToken: token });
+        const results = await enrichBatchWithAi(chunk, {
+          erpLimit, accessToken: token,
+          onSource: async (item, source) => {
+            if (cancelBatch || !items.includes(item)) return;
+            if (restoreMissingFields(item, erpLimit, source)) await saveItem(item);
+          },
+        });
         for (const r of results) {
           if (cancelBatch) break;
           const match = chunk.find(it => it.id === r.itemId);
@@ -674,6 +701,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             { respectLocks: true }
           );
           match.aiConflictAlert = r.alerta_conflito || '';
+          restoreMissingFields(match, erpLimit);
           await saveItem(match);
           updated++;
         }
@@ -691,6 +719,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     } finally {
       isSearchingBatch = false;
       cancelBatch = false;
+      render();
       dom.btnEnrichAll.textContent = 'Enriquecer lote com IA';
       setTimeout(() => dom.progressWrap.classList.remove('hidden'), 1500);
     }
@@ -760,7 +789,16 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     if (!actionEl) return;
     const action = actionEl.dataset.action;
 
-    if (action === 'toggle-lock') {
+    if (action === 'apply-erp') {
+      const raw = card.querySelector('[data-role="erp-input"]').value.trim();
+      if (!raw) return notify('Informe a descrição do produto.', 'warning');
+      item.erpDescription = raw;
+      const fields = generateInitialFields(raw, '', erpLimit, item.grounding);
+      applyFieldsToItem(item, fields, erpLimit);
+      item.aiConflictAlert = '';
+      await saveItem(item);
+      render();
+    } else if (action === 'toggle-lock') {
       const field = actionEl.dataset.lock;
       item.lockedFields ??= {};
       item.lockedFields[field] = !item.lockedFields[field];
@@ -788,6 +826,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoManual = true;
       item.photoStatus = 'ok';
       item.photoCompatLabel = 'Foto confirmada manualmente';
+      restoreMissingFields(item, erpLimit);
       await saveItem(item);
       render();
     } else if (action === 'next-angle') {
@@ -989,7 +1028,10 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     erpLimit = await storage.getSetting('erpLimit', DEFAULT_ERP_NAME_LIMIT);
     dom.erpLimitInput.value = String(erpLimit);
     items = await storage.listItems();
+    const recoverable = items.filter(it => it.gtin && !it.erpDescription);
+    await recoverCatalogFields(recoverable);
     render();
+    if (recoverable.length) await storage.putMany(recoverable);
   })();
 
   return { refresh: render };

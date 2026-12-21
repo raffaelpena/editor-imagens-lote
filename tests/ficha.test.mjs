@@ -10,6 +10,7 @@ import {
   formatErpShortName,
   buildEcommerceNameFromGrounding,
   applyFieldsToItem,
+  restoreMissingFields,
   generateInitialFields,
   getItemOverallStatus,
   buildFichaCsv,
@@ -513,4 +514,70 @@ test('descrição aproveita dados úteis, descarta publicidade, instruções de 
   assert.doesNotMatch(item.linearDescription, /melhor|12/);
   const med = generateInitialFields(oral, '', 20, { description: 'Administre duas gotas por dia ao animal.' });
   assert.doesNotMatch(med.linearDescription, /gotas/);
+});
+
+test('só GTIN usa dados exatos mesmo sem ERP e sem confiar na variante da foto', async () => {
+  const item = createFichaItem({ gtin: '7891098042569' });
+  assert.equal(item.category, '');
+  const officialTitle = 'Chá Pronto Leão 300ml Pet Guaraná';
+  const hit = await findOfficialPhotoForItem(item, {
+    fetchImpl: simulatedCatalog([catalogItem(officialTitle, item.gtin)]),
+  });
+  assert.equal(hit.grounding.officialTitle, officialTitle);
+  const fields = generateInitialFields('', '', 20, hit.grounding);
+  assert.equal(fields.ecommerceName, 'Chá Matte Leão Guaraná Garrafa PET 300 ml');
+  assert.equal(fields.erpShortName, 'MATTE LEAO GUA 300ML');
+  assert.match(fields.category, /Bebidas/);
+  assert.match(fields.linearDescription, /Guaraná.*garrafa PET.*300 ml/i);
+});
+
+test('Gerar com IA busca metadados por GTIN sem baixar foto e não perde volume na resposta', async () => {
+  const item = createFichaItem({ gtin: '7891098042569' });
+  let input;
+  const [out] = await enrichBatchWithAi([item], { accessToken: 'teste', fetchImpl: async (url, init) => {
+    if (url.includes('cobasi')) return Response.json([{ items: [
+      { ean: '7898770420035', nameComplete: 'Outro 473ml' },
+      { ean: item.gtin, nameComplete: 'Chá Pronto Leão 300ml Pet Guaraná' },
+    ] }]);
+    if (!url.includes('ecommerce-enrich')) return new Response(null, { status: 404 });
+    input = JSON.parse(init.body).items[0];
+    return Response.json({ items: [{codSig: item.id, categoria: 'Cães > Acessórios e Brinquedos'}] });
+  }});
+  assert.match(input.grounding.officialTitle, /Guaraná/);
+  assert.match(out.descricao_linear, /300 ml/);
+  assert.match(out.categoria, /Bebidas/);
+});
+
+test('recupera ficha v41 salva pelo GTIN sem modificar foto ou campos protegidos', () => {
+  const item = {
+    ...createFichaItem({ gtin: '7891098042569' }),
+    photoSource: 'Savegnago (EAN)', photoTitle: 'Chá Pronto Leão 300ml Pet Guaraná',
+    photoStatus: 'ok', photoManual: true, photoUrl: 'https://example.org/manual.jpg',
+    aiConflictAlert: 'Ausência de descrição ERP e dados de grounding para identificação do produto.',
+    category: 'Cães > Acessórios e Brinquedos', ecommerceName: 'Meu nome',
+    lockedFields: { ecommerceName: true },
+  };
+  restoreMissingFields(item, 20);
+  assert.equal(item.category, 'Bebidas > Chás');
+  assert.equal(item.ecommerceName, 'Meu nome');
+  assert.equal(item.manufacturer, 'Chá Pronto Leão 300 ml Pet Guaraná');
+  assert.equal(item.erpShortName, 'MATTE LEAO GUA 300ML');
+  assert.equal(item.photoUrl, 'https://example.org/manual.jpg');
+  assert.equal(item.photoManual, true);
+  assert.equal(item.aiConflictAlert, '');
+  assert.equal(item.erpDescription, '');
+  const saved = structuredClone(item);
+  restoreMissingFields(item, 20);
+  assert.deepEqual(item, saved);
+  const inferred = { ...item, grounding: null, photoSource: 'Cobasi (Nome)' };
+  assert.equal(restoreMissingFields(inferred, 20), false);
+});
+
+test('GTIN com marca e quantidade separadas recupera a medida sem inventar embalagem', () => {
+  const data = { officialTitle: 'Chá Mate com Guaraná', brand: 'Matte Leão', attributes: { Quantidade: '1, 300ml' } };
+  const fields = generateInitialFields('', '', 20, data);
+  assert.equal(fields.ecommerceName, 'Chá Matte Leão Guaraná 300 ml');
+  assert.equal(fields.erpShortName, 'MATTE LEAO GUA 300ML');
+  assert.match(fields.linearDescription, /Guaraná.*300 ml/);
+  assert.doesNotMatch(fields.linearDescription, /garrafa|PET|lata/i);
 });
