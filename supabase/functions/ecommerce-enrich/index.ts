@@ -129,9 +129,10 @@ async function fetchServerGrounding(gtin: string) {
     );
     if (r.ok) {
       const data = await r.json();
-      if (Array.isArray(data) && data.length > 0) {
-        const prod = data[0];
-        const sku = (prod.items || []).find((i: { ean?: string }) => i.ean === gtin) || prod.items?.[0];
+      const prod = Array.isArray(data) ? data.find(product =>
+        product.items?.some((item: { ean?: string }) => item.ean === gtin)) : null;
+      if (prod) {
+        const sku = prod.items.find((item: { ean?: string }) => item.ean === gtin);
         const attributes: Record<string, string> = {};
         for (const key of Array.isArray(prod.allSpecifications) ? prod.allSpecifications : []) {
           if (Array.isArray(prod[key]) && prod[key].length) {
