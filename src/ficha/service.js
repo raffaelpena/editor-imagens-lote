@@ -1,3 +1,5 @@
+import { matchesSkuName, measures } from '../core/sku.js';
+import { validateAiFields } from './model.js';
 // Serviço de busca de fotos reais, conferência de peso/variante e preparo de arquivo <COD_SIG>.jpg para o Editor em Lote
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../cloud/config.js';
@@ -32,13 +34,32 @@ export function buildGoogleImagesUrl(item) {
  * e executa conferência de compatibilidade de peso e variante contra a Descrição ERP.
  */
 export async function findOfficialPhotoForItem(item, options = {}) {
+  // Alguns catálogos VTEX bloqueiam consultas diretas pelo navegador.
+  const lookupCatalog = async (gtin, store) => {
+    if (!options.accessToken) return null;
+    try {
+      const response = await (options.fetchImpl || fetch)(SUPABASE_URL + '/functions/v1/ecommerce-enrich', {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: 'Bearer ' + options.accessToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'lookup-sku', gtin, store }),
+        signal: AbortSignal.timeout(8000),
+      });
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  };
   const res = await searchProductImage(
     {
       ean: item.gtin,
       targetName: item.codSig || item.gtin,
       productName: item.ecommerceName || item.erpDescription,
     },
-    options
+    { ...options, lookupCatalog }
   );
 
   if (!res.found || !res.blob) {
@@ -64,6 +85,20 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     `${res.matchedTitle || ''} ${res.originalUrl || ''}`
   );
 
+  const inferred = res.source === 'Cobasi (Nome)';
+  const expected = item.erpDescription || item.ecommerceName;
+  const title = res.matchedTitle || '';
+  const sizes = measures(expected);
+  const wrongSize = sizes.length && measures(title).some(m => !sizes.includes(m));
+  const uncertain = inferred || res.source === 'Bluesoft Cosmos' ||
+    !matchesSkuName(expected, title);
+  if (wrongSize) {
+    compat.status = 'mismatch';
+    compat.label = 'Medida divergente';
+  } else if (uncertain && compat.status !== 'mismatch') {
+    compat.status = 'check';
+    compat.label = inferred ? 'Inferida pelo nome — conferir variante' : 'Conferir variante';
+  }
   const lowRes = isLowResolution(res.width, res.height);
   const details = [...compat.details];
   if (lowRes) {
@@ -85,7 +120,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     photoCompatDetails: details,
     photoCandidates: res.candidates || [],
     photoCandidateIndex: res.candidateIndex ?? 0,
-    grounding: res.grounding || null,
+    grounding: uncertain || compat.status === 'mismatch' ? null : res.grounding || null,
     file,
   };
 }
@@ -186,7 +221,11 @@ export async function enrichBatchWithAi(batchItems, { erpLimit = 20, accessToken
   if (!res.ok) {
     throw new Error(json?.error || `Erro na Edge Function (HTTP ${res.status}).`);
   }
-  return Array.isArray(json?.items) ? json.items : [];
+  if (!Array.isArray(json?.items)) return [];
+  return json.items.flatMap(result => {
+    const input = payload.items.find(it => it.codSig === result.codSig);
+    return input ? [validateAiFields(result, input.erpDesc, erpLimit, input.grounding)] : [];
+  });
 }
 
 /**

@@ -1,5 +1,7 @@
+import { validateAiFields } from '../../../src/ficha/model.js';
 // Supabase Edge Function: ecommerce-enrich
 // Ações:
+//  3. "lookup-sku": consulta VTEX por GTIN em lojas predefinidas.
 //  1. "enrich": enriquece lotes de até 10 SKUs via Gemini Structured Outputs com grounding real (Cobasi/OpenPetFoodFacts)
 //  2. "proxy-image": proxy de imagem com validação estrita anti-SSRF (HTTPS, bloqueio de IPs privados, allowlist, image/*, <= 10 MB)
 
@@ -140,7 +142,7 @@ async function fetchServerGrounding(gtin: string) {
           }
         }
         return {
-          officialTitle: sku?.nameComplete || prod.productTitle || prod.productName || '',
+          officialTitle: sku?.nameComplete || [prod.productTitle || prod.productName, sku?.name].filter(Boolean).join(' '),
           brand: prod.brand || '',
           description: stripHtml(prod.description || prod.metaTagDescription || '').slice(0, 1800),
           attributes,
@@ -158,7 +160,7 @@ async function fetchServerGrounding(gtin: string) {
     });
     if (r.ok) {
       const d = await r.json();
-      if (d?.status === 1 && d.product) {
+      if (d?.status === 1 && d.product && [d.code, d.product.code].every(code => !code || String(code) === gtin)) {
         return {
           officialTitle: d.product.product_name_pt || d.product.product_name || '',
           brand: d.product.brands || '',
@@ -194,6 +196,8 @@ REGRAS OBRIGATÓRIAS:
      (4) Sabor / fragrância / cor abreviada quando couber (FRG, SLM, CRN, PX, CRD, ABOB, LT, PRT, VERM, VERD, NEUTRO).
 7. "categoria": deve ser EXATAMENTE um dos valores do enum fornecido.
 8. "descricao_linear": escreva 2 a 4 frases em um parágrafo, usando cerca de 45 a 85 palavras quando houver informações suficientes. Comece pelo tipo de produto, marca, variante e apresentação unitária. Depois explique os diferenciais confirmados com linguagem natural. Com poucos dados, escreva um texto menor em vez de preencher com benefícios genéricos. Para medicamentos, só cite espécies, indicações e composição quando confirmadas pela fonte pertinente. Nunca sugira dose nem afirme eficácia. UM ÚNICO parágrafo corrido (sem quebras de linha, sem bullets, sem escrever "Categoria: ..."), em português natural do Brasil (ex.: "ração úmida", nunca "húmida"), descrevendo a embalagem SEMPRE NO UNITÁRIO (ex.: "em pacote de 2,5 kg", "em embalagem de 3 kg", "em sachê de 85 g"). NUNCA escrever "em fardo", "em caixa", "embalagem coletiva" ou "peso total".
+
+LT antes de um volume significa lata e PET antes de um volume indica garrafa PET. Descarte CX 6UN e similares. Preserve ml, nunca converta volume em massa. Conserve linha e variante no nome e no cupom. Nunca deduza espécie ou concentração. Com poucos dados, use duas frases factuais.
 
 EXEMPLOS DE DESCRIÇÃO DE CUPOM (nome_erp) MULTI-CATEGORIA (20 vs 30 chars):
 - ONE PLUS GATO TRAT URI CASTRADO FRG/SLM 5X3KG -> 20 chars: "ONE PLUS URI FRG 3KG" | 30 chars: "ONE PLUS GT URI FRG/SLM 3KG"
@@ -280,6 +284,33 @@ Deno.serve(async (request) => {
 
   const action = body.action;
 
+  if (action === 'lookup-sku') {
+    const { gtin, store } = body;
+    if (typeof gtin !== 'string' || !/^\d{8,14}$/.test(gtin) ||
+        !['https://www.savegnago.com.br', 'https://www.bistek.com.br'].includes(store)) {
+      return jsonResp(request, 400, { error: 'GTIN ou loja inválida.' });
+    }
+    try {
+      const response = await fetch(store + '/api/catalog_system/pub/products/search?fq=alternateIds_Ean:' + gtin, {
+        signal: AbortSignal.timeout(5500), redirect: 'error',
+      });
+      if (!response.ok) throw new Error();
+      const products = await response.json();
+      for (const product of products) {
+        const sku = product.items?.find((row: { ean?: string; images?: unknown[] }) => row.ean === gtin && row.images?.length);
+        if (sku) {
+          return jsonResp(request, 200, [{
+            productName: product.productName, brand: product.brand,
+            items: [{ ean: gtin, name: sku.name, nameComplete: sku.nameComplete, images: sku.images }],
+          }]);
+        }
+      }
+      return jsonResp(request, 200, []);
+    } catch {
+      return jsonResp(request, 502, { error: 'Catálogo indisponível.' });
+    }
+  }
+
   // ============================================================
   // AÇÃO 2: PROXY DE IMAGEM (ANTI-SSRF)
   // ============================================================
@@ -333,7 +364,7 @@ Deno.serve(async (request) => {
     }
 
     // Completa grounding server-side quando o cliente não enviou
-    const prepared = [];
+    const prepared: { codSig: string; gtin: string; erpDesc: string; erpMaxChars: number; wmsRule: string; grounding: any }[] = [];
     for (const it of rawItems) {
       let grounding = it.grounding || null;
       if ((!grounding || !grounding.officialTitle) && it.gtin) {
@@ -423,7 +454,11 @@ function sanitizeUnitOnlyResponseItem(item: Record<string, string>) {
       const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       const parsed = JSON.parse(rawText);
       const cleanedItems = Array.isArray(parsed?.items)
-        ? parsed.items.map((it: Record<string, string>) => sanitizeUnitOnlyResponseItem(it))
+        ? parsed.items.flatMap((it: Record<string, string>) => {
+            const input = prepared.find(row => row.codSig === it.codSig);
+            if (!input) return [];
+            return [validateAiFields(sanitizeUnitOnlyResponseItem(it), input.erpDesc, input.erpMaxChars, input.grounding)];
+          })
         : [];
       return jsonResp(request, 200, {
         model,

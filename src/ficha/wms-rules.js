@@ -13,13 +13,28 @@ function parseNumber(numStr) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function toGrams(value, unit) {
+function toBaseAmount(value, unit) {
   const u = String(unit || '').toLowerCase();
   if (u === 'kg' || u === 'kilo' || u === 'kilos' || u === 'l' || u === 'lt') {
     return Math.round(value * 1000);
   }
   // g, gr, ml
   return Math.round(value);
+}
+
+function measuredAmounts(value, unit, count = 1) {
+  const amount = toBaseAmount(value, unit);
+  const total = amount * count;
+  if (/^(ml|lt?)$/i.test(unit)) {
+    return {
+      unitMl: amount, totalMl: total, unitGrams: 0, totalGrams: 0,
+      unitLabel: amount + 'ml', totalLabel: total + 'ml',
+    };
+  }
+  return {
+    unitGrams: amount, totalGrams: total,
+    unitLabel: formatGrams(amount), totalLabel: formatGrams(total),
+  };
 }
 
 export function formatGrams(grams) {
@@ -47,6 +62,8 @@ export function formatGrams(grams) {
  *   isPromo: boolean,
  *   promoBaseGrams: number,
  *   promoBonusGrams: number,
+ *   unitMl?: number,
+ *   totalMl?: number,
  *   unitGrams: number,
  *   totalGrams: number,
  *   unitLabel: string,
@@ -76,8 +93,6 @@ export function parseWeightInfo(text) {
     const val = parseNumber(multiMatch[2]);
     const unit = multiMatch[3];
     if (packCount > 0 && val > 0) {
-      const unitGrams = toGrams(val, unit);
-      const totalGrams = unitGrams * packCount;
       return {
         hasWeight: true,
         isMultipack: true,
@@ -85,10 +100,7 @@ export function parseWeightInfo(text) {
         isPromo: false,
         promoBaseGrams: 0,
         promoBonusGrams: 0,
-        unitGrams,
-        totalGrams,
-        unitLabel: formatGrams(unitGrams),
-        totalLabel: formatGrams(totalGrams),
+        ...measuredAmounts(val, unit, packCount),
       };
     }
   }
@@ -103,8 +115,8 @@ export function parseWeightInfo(text) {
     const unit = promoMatch[2] || promoMatch[4];
     const bonusUnit = promoMatch[4] || unit;
     if (baseVal > 0 && bonusVal > 0) {
-      const promoBaseGrams = toGrams(baseVal, unit);
-      const promoBonusGrams = toGrams(bonusVal, bonusUnit);
+      const promoBaseGrams = toBaseAmount(baseVal, unit);
+      const promoBonusGrams = toBaseAmount(bonusVal, bonusUnit);
       const totalGrams = promoBaseGrams + promoBonusGrams;
       return {
         hasWeight: true,
@@ -127,7 +139,6 @@ export function parseWeightInfo(text) {
     const val = parseNumber(simpleMatch[1]);
     const unit = simpleMatch[2];
     if (val > 0) {
-      const grams = toGrams(val, unit);
       return {
         hasWeight: true,
         isMultipack: false,
@@ -135,10 +146,7 @@ export function parseWeightInfo(text) {
         isPromo: false,
         promoBaseGrams: 0,
         promoBonusGrams: 0,
-        unitGrams: grams,
-        totalGrams: grams,
-        unitLabel: formatGrams(grams),
-        totalLabel: formatGrams(grams),
+        ...measuredAmounts(val, unit),
       };
     }
   }
@@ -184,6 +192,14 @@ export function checkPhotoCompatibility(erpDesc, photoTitleOrUrl) {
     if (!photoW.hasWeight) {
       weightStatus = 'check';
       details.push(`Foto sem indicação de peso no título (ERP: ${erpW.isMultipack ? `${erpW.packCount}x${erpW.unitLabel}` : erpW.unitLabel})`);
+    } else if (!!erpW.unitMl !== !!photoW.unitMl) {
+      weightStatus = 'mismatch';
+      details.push('Unidades incompatíveis: massa e volume');
+    } else if (erpW.unitMl) {
+      if (erpW.unitMl !== photoW.unitMl) {
+        weightStatus = 'mismatch';
+        details.push('Volume divergente: ' + erpW.unitLabel + ' vs ' + photoW.unitLabel);
+      }
     } else if (erpW.isMultipack) {
       const matchesUnit = weightsClose(photoW.unitGrams, erpW.unitGrams) || (!photoW.isMultipack && weightsClose(photoW.totalGrams, erpW.unitGrams));
       const matchesSameMultipack = photoW.isMultipack && weightsClose(photoW.totalGrams, erpW.totalGrams);
@@ -236,7 +252,7 @@ export function checkPhotoCompatibility(erpDesc, photoTitleOrUrl) {
   if (weightStatus === 'check') {
     return { status: 'check', label: 'Conferir peso', details };
   }
-  return { status: 'ok', label: 'Peso e variante compatíveis', details: [] };
+  return { status: 'ok', label: erpW.unitMl ? 'Volume e variante compatíveis' : 'Peso e variante compatíveis', details: [] };
 }
 
 const SPECIAL_SEPARATION_BRANDS = [
@@ -312,7 +328,7 @@ export function classifyWmsRule(description, manufacturer = '') {
   return {
     rule: 'Unidade / Conferir',
     tone: 'gray',
-    reason: weight.hasWeight
+    reason: weight.unitMl ? 'Unidade avulsa (' + weight.unitLabel + ')' : weight.hasWeight
       ? `Unidade avulsa < 10kg (${weight.totalLabel})`
       : 'Unidade avulsa sem peso >= 10kg identificado',
     weight,

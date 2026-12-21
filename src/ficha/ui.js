@@ -190,7 +190,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   };
 
   function categoryOptionsHtml(selected) {
-    return PET_CATEGORIES.map(
+    return '<option value="">Conferir categoria</option>' + PET_CATEGORIES.map(
       (cat) => `<option value="${escapeHtml(cat)}"${cat === selected ? ' selected' : ''}>${escapeHtml(cat)}</option>`
     ).join('');
   }
@@ -309,7 +309,9 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
             <div class="ficha-photo-meta">
               <span class="badge ${compatBadgeClass}">${escapeHtml(compatLabel)}</span>
-              ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px${item.photoSource ? ` • ${escapeHtml(item.photoSource)}` : ''}</small>` : ''}
+              ${item.photoSource ? `<small>${escapeHtml(item.photoSource)}</small>` : ''}
+              ${item.photoStatus === 'check' && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
+              ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px</small>` : ''}
               ${item.photoCompatDetails?.length ? `<small class="ficha-compat-detail">${escapeHtml(item.photoCompatDetails.join(' | '))}</small>` : ''}
             </div>
 
@@ -320,6 +322,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
                   ? `<button type="button" class="btn btn-secondary btn-xs" data-action="next-angle">Ângulo (${(item.photoCandidateIndex || 0) + 1}/${item.photoCandidates.length})</button>`
                   : ''
               }
+              ${item.photoStatus === 'check' && thumbSrc ? '<button type="button" class="btn btn-secondary btn-xs" data-action="confirm-photo">Confirmar foto</button>' : ''}
               <a class="btn btn-secondary btn-xs" href="${googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
             </div>
 
@@ -399,10 +402,23 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   }
 
   async function searchPhotoForSingle(item) {
+    const hasPhoto = () => sessionPhotos.has(item.id) || !!item.photoUrl;
+    const manual = () => hasPhoto() && (item.photoManual || /manual|Arquivo|Ctrl\+V/i.test(item.photoSource));
+    if (manual()) return notify('Foto manual preservada.', 'info');
+    if (item.photoStatus === 'searching') return;
+    const previous = item.photoStatus;
     item.photoStatus = 'searching';
     render();
     try {
-      const res = await findOfficialPhotoForItem(item);
+      const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.() });
+      if (manual()) return;
+      if (hasPhoto() && (!res.file || res.photoStatus !== 'ok')) {
+        item.photoStatus = previous;
+        notify('Busca sem confirmação. Foto anterior preservada.', 'warning');
+        render();
+        return;
+      }
+      item.photoManual = false;
       item.photoStatus = res.photoStatus;
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
@@ -421,6 +437,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       if (res.file) setSessionPhoto(item.id, res.file);
       await saveItem(item);
     } catch {
+      if (manual()) return;
+      if (hasPhoto()) {
+        item.photoStatus = previous;
+        notify('Erro na busca. Foto anterior preservada.', 'warning');
+        render();
+        return;
+      }
       item.photoStatus = 'not_found';
       item.photoCompatLabel = 'Erro ao buscar foto';
       await saveItem(item);
@@ -468,7 +491,15 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     const num = Math.max(10, Math.min(80, parseInt(val, 10) || DEFAULT_ERP_NAME_LIMIT));
     erpLimit = num;
     dom.erpLimitInput.value = String(num);
-    if (storage) await storage.setSetting('erpLimit', num);
+    for (const item of items) {
+      if (!item.lockedFields?.erpShortName) {
+        item.erpShortName = generateInitialFields(item.erpDescription, item.manufacturer, num, item.grounding).erpShortName;
+      }
+    }
+    if (storage) {
+      await storage.setSetting('erpLimit', num);
+      await storage.putMany(items);
+    }
     render();
   }
 
@@ -652,7 +683,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   });
 
   dom.btnSendAll.addEventListener('click', async () => {
-    const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && it.photoStatus !== 'mismatch');
+    const ready = items.filter((it) => (sessionPhotos.has(it.id) || it.photoUrl) && !['check', 'mismatch'].includes(it.photoStatus));
     if (!ready.length) {
       notify('Nenhuma foto compatível pronta para enviar ao Editor.', 'warning');
       return;
@@ -714,6 +745,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       await searchPhotoForSingle(item);
     } else if (action === 'enrich-ai') {
       await enrichItemsWithAiFlow([item]);
+    } else if (action === 'confirm-photo' && item.photoStatus === 'check') {
+      item.photoManual = true;
+      item.photoStatus = 'ok';
+      item.photoCompatLabel = 'Foto confirmada manualmente';
+      await saveItem(item);
+      render();
     } else if (action === 'next-angle') {
       const total = item.photoCandidates?.length || 0;
       if (total <= 1) return;
@@ -724,6 +761,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         if (res.ok && res.blob) {
           const fname = buildTargetPhotoFilename(item, res.blob.type || 'image/jpeg');
           setSessionPhoto(item.id, new File([res.blob], fname, { type: res.blob.type || 'image/jpeg' }));
+          item.photoManual = true;
+          if (item.photoStatus === 'searching') item.photoStatus = 'check';
           item.photoCandidateIndex = nextIdx;
           item.photoUrl = url;
           item.photoWidth = res.width || item.photoWidth;
@@ -744,6 +783,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       try {
         const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
         const res = await loadPhotoFromManualUrl(item, url, { accessToken: token });
+        item.photoManual = true;
+        item.photoCandidates = [];
         item.photoStatus = res.photoStatus;
         item.photoSource = res.photoSource;
         item.photoTitle = res.photoTitle;
@@ -809,6 +850,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const rawFile = e.target.files?.[0];
       if (!item || !rawFile) return;
       const res = wrapManualFileForItem(item, rawFile);
+      item.photoManual = true;
+      item.photoCandidates = [];
       item.photoStatus = res.photoStatus;
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
@@ -857,6 +900,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     const rawFile = e.dataTransfer?.files?.[0];
     if (!item || !rawFile || !rawFile.type.startsWith('image/')) return;
     const res = wrapManualFileForItem(item, rawFile);
+    item.photoManual = true;
+    item.photoCandidates = [];
     item.photoStatus = res.photoStatus;
     item.photoSource = res.photoSource;
     item.photoTitle = res.photoTitle;
@@ -884,6 +929,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     const rawFile = imgClip.getAsFile();
     if (!rawFile) return;
     const res = wrapManualFileForItem(item, rawFile);
+    item.photoManual = true;
+    item.photoCandidates = [];
     item.photoStatus = res.photoStatus;
     item.photoSource = 'Ctrl+V';
     item.photoTitle = 'Imagem colada';

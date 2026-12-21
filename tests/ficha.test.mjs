@@ -16,7 +16,7 @@ import {
 } from '../src/ficha/model.js';
 import { validateProxyImageUrl } from '../src/ficha/ssrf-guard.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
-import { buildTargetPhotoFilename, buildGoogleImagesUrl } from '../src/ficha/service.js';
+import { buildTargetPhotoFilename, buildGoogleImagesUrl, findOfficialPhotoForItem, enrichBatchWithAi } from '../src/ficha/service.js';
 
 test('parseWeightInfo extracts unit and total weight for multipacks, promo packs and simple weights', () => {
   const mp1 = parseWeightInfo('CAT CHOW ADULTO CARNE 10x1KG');
@@ -340,4 +340,109 @@ test('validateProxyImageUrl enforces strict anti-SSRF rules and allowlist', () =
   assert.equal(validateProxyImageUrl('https://[::1]/a.jpg').ok, false);
   assert.equal(validateProxyImageUrl('https://user:pass@cobasi.vteximg.com.br/a.jpg').ok, false);
   assert.equal(validateProxyImageUrl('https://evil.example.com/a.jpg').ok, false);
+});
+
+const beverages = [
+  ['MONSTER ULTRA STRAWBERRY LT 473ML CX 6UN', '7898770420035', 'Ultra Strawberry', '473', 'lata', 'MONSTER UL STR 473ML'],
+  ['MATTE LEAO GUARANA PET 300ML CX 12UN', '7891098042569', 'Guaraná', '300', 'garrafa PET', 'MATTE LEAO GUA 300ML'],
+];
+const oral = 'NOVALPET SOLUCAO ORAL 20ML (DIPIRONA)';
+
+test('embalagem de venda mantém volume e variante, sem quantidade logística', () => {
+  for (const [raw, , variant, size, container, coupon] of beverages) {
+    const fields = generateInitialFields(raw);
+    assert.equal(fields.wmsRule, 'Fardos/Pct');
+    assert.equal(fields.erpShortName, coupon);
+    assert.equal(parseWeightInfo(raw).unitLabel, size + 'ml');
+    assert.equal(parseWeightInfo(raw).unitGrams, 0);
+    for (const text of [fields.ecommerceName, fields.linearDescription]) {
+      assert.ok(text.includes(variant));
+      assert.ok(text.includes(size + ' ml'));
+      assert.ok(text.toLowerCase().includes(container.toLowerCase()));
+      assert.doesNotMatch(text, /\bCX|\d+\s*(?:UN|g\b)/i);
+    }
+  }
+  assert.equal(checkPhotoCompatibility('300ml', '300g').status, 'mismatch');
+  assert.equal(parseWeightInfo('6x473ml').unitLabel, '473ml');
+});
+
+test('cupom respeita todos os limites da interface, inclusive na reaplicação', () => {
+  for (const raw of [...beverages.map(row => row[0]), oral]) {
+    const suffix = raw.match(/\d+ML/)[0];
+    for (let limit = 10; limit <= 80; limit++) {
+      const coupon = formatErpShortName('TEXTO DA IA 3KG', raw, limit);
+      assert.ok(coupon.length <= limit && coupon.endsWith(suffix), coupon);
+      assert.equal(formatErpShortName(coupon, raw, limit), coupon);
+    }
+  }
+});
+
+const monster = createFichaItem({ gtin: beverages[0][1], erpDescription: beverages[0][0] });
+const title = 'Energético Monster Ultra Strawberry 473 ml';
+function catalogItem(nameComplete, ean, id = 'front') {
+  return { nameComplete, ean, images: [{ imageUrl: 'https://example.org/' + id + '.jpg' }] };
+}
+function simulatedCatalog(items, byName = false) {
+  return async url => {
+    if (url.startsWith('https://example.org/')) return new Response(new Uint8Array(2000), { headers: { 'content-type': 'image/jpeg' } });
+    if (url.includes(byName ? 'products/search/' : 'products/search?') && url.includes('cobasi')) return Response.json([{ items }]);
+    return new Response(null, { status: 404 });
+  };
+}
+
+test('Buscar foto seleciona o GTIN correto entre SKUs e não confirma sabor ou volume divergentes', async () => {
+  const wrong = catalogItem(title, '7891098042569', 'wrong');
+  const good = catalogItem(title, monster.gtin);
+  const hit = await findOfficialPhotoForItem(monster, { fetchImpl: simulatedCatalog([wrong, good]) });
+  assert.equal(hit.photoStatus, 'ok');
+  assert.match(hit.photoUrl, /front.jpg$/);
+  assert.equal(hit.grounding.officialTitle, title);
+  for (const other of [title.replace('Strawberry', 'Mango'), title.replace('473', '300'), title.replace('Ultra ', '')]) {
+    const result = await findOfficialPhotoForItem(monster, { fetchImpl: simulatedCatalog([catalogItem(other, monster.gtin)]) });
+    assert.notEqual(result.photoStatus, 'ok');
+    assert.equal(result.grounding, null);
+  }
+});
+
+test('por nome rejeita código e volume divergentes, prioriza variante e indica inferência', async () => {
+  const search = (...items) => findOfficialPhotoForItem(monster, { fetchImpl: simulatedCatalog(items, true) });
+  assert.equal((await search(catalogItem(title, '7891098042569'))).found, false);
+  assert.equal((await search(catalogItem(title.replace('473 ml', '300ML')))).found, false);
+  const hit = await search(catalogItem(title.replace('Strawberry', 'Mango')), catalogItem(title.replace('473 ml', '473ML')));
+  assert.equal(hit.photoStatus, 'check');
+  assert.match(hit.photoCompatLabel, /inferida pelo nome/i);
+  assert.match(hit.photoTitle, /Strawberry/);
+  assert.equal(hit.grounding, null);
+});
+
+test('Gerar com IA percorre serviço e função com autenticação, catálogo e Gemini simulados', async t => {
+  let handler;
+  globalThis.Deno = { serve: fn => { handler = fn; }, env: { get: () => 'https://test.invalid' } };
+  t.after(() => { delete globalThis.Deno; });
+  await import('../supabase/functions/ecommerce-enrich/index.ts');
+  const batch = [monster, createFichaItem({ erpDescription: beverages[1][0] }), createFichaItem({ erpDescription: oral })];
+  const items = batch.map(({ id }) => ({
+    codSig: id, nome_ecommerce: 'Outro 300 g', nome_erp: 'FARDO 3KG', nome_fabricante: 'ERRADO',
+    descricao_linear: 'Para cães e gatos. Caixa com 12 unidades de 300 g.',
+  }));
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/auth/')) return Response.json({});
+    if (url.includes('generativelanguage')) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] });
+    return Response.json([{ items: [catalogItem('Outro', '7891098042569'), catalogItem(title, monster.gtin)] }]);
+  });
+  const fetchImpl = async (url, init) => handler(new Request(url, init));
+  const results = await enrichBatchWithAi(batch, { accessToken: 'test', fetchImpl });
+  assert.equal(results.length, 3);
+  assert.equal(results[0].nome_fabricante, title);
+  assert.equal(results[1].nome_erp, beverages[1][5]);
+  assert.match(results[2].nome_ecommerce, /Solução Oral Novalpet com Dipirona 20 ml/);
+  for (const result of results) {
+    assert.doesNotMatch(result.descricao_linear, /cães|gatos|caixa|300 g/i);
+    assert.equal(result.descricao_linear.split('. ').length, 2);
+  }
+  const lookup = await handler(new Request('https://test.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test' },
+    body: JSON.stringify({ action: 'lookup-sku', gtin: monster.gtin, store: 'https://www.savegnago.com.br' }),
+  }));
+  assert.deepEqual((await lookup.json())[0].items.map(x => x.ean), [monster.gtin]);
 });

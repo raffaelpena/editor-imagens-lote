@@ -1,8 +1,9 @@
+import { matchesSkuName, unitTitle, measures } from '../core/sku.js';
 // Modelo de domínio, importação em lote, geração determinística inicial e exportação CSV para ERP/E-commerce
 
 import { cleanText } from '../core/rules.js';
 import { suggestCategory } from './categories.js';
-import { classifyWmsRule, parseWeightInfo } from './wms-rules.js';
+import { classifyWmsRule } from './wms-rules.js';
 
 export const DEFAULT_ERP_NAME_LIMIT = 20;
 
@@ -177,6 +178,50 @@ const ERP_TIGHT_ABBREV = [
   [/\bCAO\b/g, ''],
 ];
 
+// LT e PET antes de um volume descrevem a embalagem de venda.
+function presentation(desc) {
+  const raw = unitTitle(desc);
+  const drink = raw.match(/^(.+?)\s+(lt|lata|pet)\s+(\d+(?:[.,]\d+)? (?:ml|l))$/i);
+  if (drink) {
+    const [, name, pack, size] = drink;
+    const brand = titleCasePt(name.replace(/\bLEAO\b/gi, 'Leão').replace(/GUARANA$/i, 'Guaraná'));
+    const type = /^monster\b/i.test(brand) ? 'Energético ' : /^matte leão\b/i.test(brand) ? 'Chá ' : '';
+    const container = /^pet$/i.test(pack) ? 'Garrafa PET' : 'Lata';
+    const product = type + brand;
+    const intro = type.startsWith('Chá')
+      ? brand.replace(/^Matte Leão (.+)$/i, 'O chá Matte Leão é apresentado na versão $1')
+      : type ? brand.replace(/^Monster (.+)$/i, 'O energético Monster é apresentado na versão $1') : product;
+    return {
+      name: product + ' ' + container + ' ' + size,
+      description: intro + '. Cada ' + (container === 'Lata' ? 'lata' : 'garrafa PET') + ' contém ' + size + '.',
+      coupon: asciiUpper(name),
+    };
+  }
+  const oral = raw.match(/^(.+?)\s+solu[cç][aã]o oral\s+(\d+(?:[.,]\d+)? ml)(?:\s*\(([^()]+)\))?$/i);
+  if (oral) {
+    const [, brand, size, ingredient] = oral;
+    const formula = ingredient ? ' com ' + ingredient.toLowerCase() : '';
+    return {
+      name: titleCasePt('Solução Oral ' + brand + formula + ' ' + size),
+      description: titleCasePt(brand) + ' é uma solução oral' + formula + '. Cada embalagem contém ' + size + '.',
+      coupon: asciiUpper(brand + ' ' + (ingredient || 'SOL ORAL')),
+    };
+  }
+  return null;
+}
+
+function compactVariant(text, budget) {
+  if (text.length <= budget) return text;
+  const tokens = text.replace(/\bULTRA\b/g, 'UL').replace(/STRAWBERRY/g, 'STR')
+    .replace(/DIPIRONA/g, 'DIP').replace(/GUARANA/g, 'GUA').split(' ');
+  while (tokens.join(' ').length > budget) {
+    const longest = tokens.reduce((a, b) => a.length >= b.length ? a : b);
+    if (longest.length <= 1) return tokens.join('').slice(0, budget);
+    tokens[tokens.indexOf(longest)] = longest.slice(0, -1);
+  }
+  return tokens.join(' ');
+}
+
 /**
  * Gera a Descrição de Cupom universal (CAIXA ALTA, sem acentos) respeitando `maxChars`
  * com prioridade: Marca + Sublinha diferenciadora -> Diferenciador/Sabor -> Medida unitária no final.
@@ -185,6 +230,12 @@ const ERP_TIGHT_ABBREV = [
 export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_ERP_NAME_LIMIT) {
   const limit = Math.max(10, parseInt(maxChars, 10) || DEFAULT_ERP_NAME_LIMIT);
   const weightSuffix = extractErpWeightSuffix(erpDesc || sourceText);
+
+  const unit = presentation(erpDesc || sourceText);
+  if (weightSuffix.length >= limit - 1) return weightSuffix.slice(0, limit);
+  if (unit && weightSuffix) {
+    return compactVariant(unit.coupon, limit - weightSuffix.length - 1) + ' ' + weightSuffix;
+  }
 
   const stripWeightsAndPunct = (txt) =>
     asciiUpper(txt)
@@ -247,7 +298,7 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
   }
 
   // Passo 4: encaixar o máximo de tokens inteiros sem cortar palavra pela metade e preservando o sufixo unitário
-  const budget = weightSuffix ? Math.max(3, limit - weightSuffix.length - 1) : limit;
+  const budget = weightSuffix ? Math.max(0, limit - weightSuffix.length - 1) : limit;
   const words = core.split(' ').filter(Boolean);
   const picked = [];
   for (const w of words) {
@@ -264,12 +315,8 @@ export function formatErpShortName(sourceText, erpDesc = '', maxChars = DEFAULT_
  * Remove qualquer menção a fardo/caixa/multiplicador NxPeso de um título, mantendo somente o peso unitário.
  */
 export function stripPackFromTitle(title) {
-  return cleanText(title)
+  return unitTitle(cleanText(title))
     .replace(/\s*\((?:fardo|caixa|display|pct|pacote\s+com)[^)]*\)/gi, '')
-    .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
-      const u = unit.toLowerCase() === 'gr' ? 'g' : unit.toLowerCase();
-      return `${val.replace('.', ',')} ${u}`;
-    })
     .replace(/\b(?:fardo|caixa|display|fd|cx)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -279,11 +326,18 @@ export function stripPackFromTitle(title) {
  * Formata o Nome Padrão E-commerce sempre no PESO UNITÁRIO (nunca inclui Fardo/Caixa/NxPeso).
  */
 export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
+  const unit = presentation(erpDesc);
+  if (unit) return unit.name;
   const base = stripPackFromTitle(officialTitle);
-  if (base) return base;
+  if (base) {
+    const size = extractErpWeightSuffix(erpDesc);
+    if (size && !measures(base).length && measures(erpDesc).length) {
+      return base + ' ' + size.toLowerCase().replace(/(kg|g|ml|l)$/, ' $1');
+    }
+    return base;
+  }
   const raw = stripPackFromTitle(expandCommonAbbreviations(erpDesc));
-  const oral = raw.match(/^(.*?)\s+(solução oral)\s+(\d+(?:[.,]\d+)?\s*ml)\s*\(([^()]+)\)$/i);
-  return titleCasePt(oral ? `${oral[2]} ${oral[1]} com ${oral[4]} ${oral[3]}` : raw);
+  return titleCasePt(raw);
 }
 
 /**
@@ -291,21 +345,18 @@ export function buildEcommerceNameFromGrounding(officialTitle, erpDesc) {
  * sempre no PESO UNITÁRIO (nunca menciona fardo, caixa, embalagem coletiva ou peso total).
  */
 export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, grounding = null) {
-  const w = parseWeightInfo(erpDesc);
+  const unit = presentation(erpDesc);
   const cleanName = stripPackFromTitle(ecommerceName);
+  const size = extractErpWeightSuffix(erpDesc).toLowerCase().replace(/(kg|g|ml|l)$/, ' $1');
   const parts = [];
-  const oral = cleanText(erpDesc).match(/^(.*?)\s+solu[cç][aã]o oral\s+(\d+(?:[.,]\d+)?)\s*ml\s*\(([^()]+)\)$/i);
-  if (oral) {
-    const [, name, volume, substance] = oral;
-    parts.push(`${titleCasePt(name)} é apresentado em solução oral com ${substance.toLowerCase()}, em embalagem de ${volume} ml. Para informações sobre indicação e modo de uso, consulte a bula e siga a orientação do médico-veterinário.`);
-  }
-
-  if (cleanName && !oral) {
-    const unitFormatted = w.unitLabel ? w.unitLabel.replace(/(kg|g)$/i, ' $1') : '';
-    const isSache = /\b(sache|sachê)\b/i.test(`${cleanName} ${erpDesc}`);
-    const containerWord = isSache ? 'sachê' : 'embalagem';
-    const weightPhrase = w.hasWeight && unitFormatted && !cleanName.toLowerCase().includes(unitFormatted.toLowerCase()) ? `em ${containerWord} de ${unitFormatted}` : '';
-    parts.push(`${cleanName}${weightPhrase ? ` ${weightPhrase}` : ''}.`);
+  if (unit) {
+    parts.push(unit.description);
+  } else if (cleanName && size && !size.includes('+') && !size.endsWith('un')) {
+    const product = cleanName.replace(/\s+\d+(?:[.,]\d+)? (kg|g|ml|l)$/i, '');
+    const pack = /\bsach[eê]/i.test(product) ? 'sachê' : 'embalagem';
+    parts.push(product + '. Cada ' + pack + ' contém ' + size + '.');
+  } else if (cleanName) {
+    parts.push(cleanName + '.');
   }
 
   if (grounding?.description) {
@@ -313,16 +364,15 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
     const sentences = cleanText(grounding.description)
       .split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
-      .filter((s) => s.length >= 25 && !/^(compre|aproveite|confira|frete|entrega)/i.test(s));
-    if (sentences.length > 0) {
-      parts.push(sentences.slice(0, 2).join(' '));
+      .filter(s => s.length >= 25 && !/compre|aproveite|confira|frete|entrega|ideal para|sabor marcante|qualidade|refrescante|perfeito para|caixa|fardo|display|\bcx\b|\d+\s*(?:x|unidades|latas)|peso total/i.test(s))
+      .filter(s => measures(s).every(m => measures(erpDesc).includes(m)));
+    parts.push(...sentences.slice(0, 2));
+  } else if (grounding?.attributes) {
+    for (const [key, prefix] of [['Sabor', 'O sabor informado é'], ['Material', 'O material é'], ['Cor', 'A cor é']]) {
+      const value = cleanText(grounding.attributes[key]);
+      if (value && !asciiUpper(cleanName).includes(asciiUpper(value))) parts.push(prefix + ' ' + value + '.');
+      if (parts.length >= 3) break;
     }
-  } else if (grounding?.attributes && Object.keys(grounding.attributes).length > 0) {
-    const attrSummary = Object.entries(grounding.attributes)
-      .slice(0, 4)
-      .map(([k, v]) => `${k}: ${v}`)
-      .join('; ');
-    if (attrSummary) parts.push(`Especificações: ${attrSummary}.`);
   }
 
   return parts
@@ -334,12 +384,18 @@ export function buildLinearDescription(ecommerceName, manufacturer, erpDesc, gro
 
 export function generateInitialFields(erpDescription, manufacturerHint = '', erpLimit = DEFAULT_ERP_NAME_LIMIT, grounding = null) {
   const raw = cleanText(erpDescription);
-  const officialTitle = stripPackFromTitle(grounding?.officialTitle || '');
+  const unit = presentation(raw);
+  const sizes = measures(raw);
+  const title = stripPackFromTitle(grounding?.officialTitle || '');
+  const reference = [grounding?.brand, title, grounding?.attributes?.Quantidade].filter(Boolean).join(' ');
+  const wrongSize = sizes.length && measures(reference).some(m => !sizes.includes(m));
+  if (wrongSize || (unit && title && !matchesSkuName(raw, reference))) grounding = null;
+  const officialTitle = grounding ? title : '';
   const brand = cleanText(grounding?.brand || '') || cleanText(manufacturerHint) || detectManufacturer(raw);
 
   const ecommerceName = buildEcommerceNameFromGrounding(officialTitle, raw);
-  const manufacturer = officialTitle || brand;
-  const category = suggestCategory(`${officialTitle} ${raw}`);
+  const manufacturer = officialTitle || brand || (unit ? ecommerceName : '');
+  const category = unit ? '' : suggestCategory(`${officialTitle} ${raw}`);
   const wms = classifyWmsRule(raw, brand);
   const erpShortName = formatErpShortName(officialTitle || expandCommonAbbreviations(raw), raw, erpLimit);
   const linearDescription = buildLinearDescription(ecommerceName, manufacturer, raw, grounding);
@@ -353,6 +409,34 @@ export function generateInitialFields(erpDescription, manufacturerHint = '', erp
     wmsRule: wms.rule,
     wmsTone: wms.tone,
     wmsReason: wms.reason,
+  };
+}
+
+// Usado na Edge Function e no cliente (inclusive com versões antigas da função).
+export function validateAiFields(result, raw, limit, grounding = null) {
+  const local = generateInitialFields(raw, '', limit, grounding);
+  const unit = presentation(raw);
+  const desc = cleanText(result.descricao_linear).replace(/\s+/g, ' ');
+  const sentences = desc.split(/(?<=[.!?])\s+/);
+  const valid = text => !!text && !/\b(cx|fd|fardo|caixa|display|total)\b|\d+\s*(?:x|un\b|unidades|latas|garrafas)/i.test(text)
+    && measures(raw).every(m => measures(text).includes(m))
+    && measures(text).every(m => measures(raw).includes(m))
+    && (!unit || matchesSkuName(raw, text));
+  const medical = /solu[cç][aã]o oral|veterin[aá]ri|dipirona|comprimido|medicamento|antipulgas|verm[ií]fugo|injet[aá]vel|\d+\s*mg\b/i.test(raw);
+  const evidence = asciiUpper([raw, local.linearDescription, grounding?.description].join(' '));
+  const supported = !unit || asciiUpper(desc).split(/[^A-Z0-9]+/).every(word =>
+    word.length < 4 || evidence.includes(word) || /^(SABOR|VERSAO|APRESENTACAO|APRESENTADO|CONTEM|CADA|PRODUTO|EMBALAGEM|LINHA|VENDIDO|UNIDADE|BEBIDA)$/.test(word));
+  const goodCopy = !medical && supported && valid(desc) && sentences.length >= 2 && sentences.length <= 4
+    && !/ideal para|perfeito para|alta qualidade|experimente|aproveite/i.test(desc)
+    && (!unit || (/garrafa PET/i.test(unit.name) ? /pet/i : /lata/i).test(desc));
+  return {
+    ...result,
+    categoria: unit ? local.category : result.categoria,
+    nome_ecommerce: medical || unit || !valid(result.nome_ecommerce) ? local.ecommerceName : result.nome_ecommerce,
+    nome_fabricante: grounding?.officialTitle || medical || !valid(result.nome_fabricante)
+      ? local.manufacturer : result.nome_fabricante,
+    nome_erp: medical ? local.erpShortName : formatErpShortName(result.nome_erp || local.erpShortName, raw, limit),
+    descricao_linear: goodCopy ? desc : local.linearDescription,
   };
 }
 

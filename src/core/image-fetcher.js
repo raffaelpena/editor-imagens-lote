@@ -1,3 +1,4 @@
+import { matchesSkuName, measures } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
 // - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
@@ -316,10 +317,8 @@ export function scoreProductNameMatch(queryName, candidateTitle) {
   const cTokens = new Set(tokenizeName(candidateTitle));
   if (!qTokens.length || !cTokens.size) return 0;
 
-  const sizes = tokens => [...tokens].filter(t => /^\d+(?:d\d+)?(?:kg|ml|g|l)$/.test(t));
-  const requestedSizes = sizes(qTokens);
-  const candidateSizes = sizes(cTokens);
-  if (requestedSizes.length && candidateSizes.length && !requestedSizes.some(size => candidateSizes.includes(size))) return 0;
+  const requested = measures(queryName);
+  if (requested.length && measures(candidateTitle).some(size => !requested.includes(size))) return 0;
 
   let hits = 0;
   for (const t of qTokens) {
@@ -360,7 +359,7 @@ export async function fetchAndValidateImage(url, options = {}) {
 
   for (const tryUrl of urlsToTry) {
     try {
-      const res = await fetchImpl(tryUrl, { mode: 'cors' });
+      const res = await fetchImpl(tryUrl, { mode: 'cors', signal: AbortSignal.timeout(7000) });
       if (!res.ok) continue;
       const b = await res.blob();
       if (!b || b.size < 1500) continue;
@@ -399,8 +398,9 @@ export async function fetchAndValidateImage(url, options = {}) {
 
     const maxDim = 256;
     const scale = Math.min(1, maxDim / Math.max(natW, natH));
-    const aw = Math.max(16, Math.round(natW * scale));
-    const ah = Math.max(16, Math.round(natH * scale));
+    // O filtro de placeholders exige ao menos 100 px nos dois eixos, inclusive em garrafas estreitas.
+    const aw = Math.max(100, Math.round(natW * scale));
+    const ah = Math.max(100, Math.round(natH * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = aw;
@@ -426,7 +426,7 @@ export async function fetchAndValidateImage(url, options = {}) {
 
 async function fetchJsonSafe(url, fetchImpl) {
   try {
-    const res = await fetchImpl(url, { mode: 'cors' });
+    const res = await fetchImpl(url, { mode: 'cors', signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -450,6 +450,10 @@ function stripHtml(html) {
     .trim();
 }
 
+function skuTitle(prod, item) {
+  return item?.nameComplete || [prod.productTitle || prod.productName, item?.name].filter(Boolean).join(' ');
+}
+
 function extractVtexGrounding(prod, item) {
   const attributes = {};
   const specKeys = Array.isArray(prod?.allSpecifications) ? prod.allSpecifications : [];
@@ -462,7 +466,7 @@ function extractVtexGrounding(prod, item) {
   }
   const rawDesc = prod?.description || prod?.metaTagDescription || '';
   return {
-    officialTitle: cleanText(item?.nameComplete || prod?.productTitle || prod?.productName || ''),
+    officialTitle: cleanText(skuTitle(prod, item)),
     brand: cleanText(prod?.brand || ''),
     description: stripHtml(rawDesc).slice(0, 1800),
     attributes,
@@ -485,7 +489,7 @@ async function searchCobasiByEan(ean, fetchImpl) {
       if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
         return {
           source: 'Cobasi (EAN)',
-          title: item.nameComplete || prod.productName || '',
+          title: skuTitle(prod, item),
           candidates: selectBestFrontImage(item.images, ean),
           grounding: extractVtexGrounding(prod, item),
         };
@@ -508,19 +512,23 @@ async function searchCobasiByText(productName, fetchImpl, ean) {
 
   let best = null;
   let bestScore = 0;
+  const sizes = measures(productName);
 
-  for (const prod of data.slice(0, 6)) {
-    for (const item of (prod.items || []).slice(0, 4)) {
-      const title = item.nameComplete || prod.productName || '';
+  for (const prod of data) {
+    for (const item of prod.items || []) {
+      const title = skuTitle(prod, item);
       if (ean && item.ean && item.ean !== ean) continue;
-      const score = scoreProductNameMatch(productName, title);
+      const exact = ean && item.ean === ean;
+      const full = matchesSkuName(productName, [prod.brand, title].filter(Boolean).join(' '));
+      if (!exact && sizes.length && measures(title).some(m => !sizes.includes(m))) continue;
+      const score = exact ? 3 : full ? 2 : scoreProductNameMatch(productName, title);
       if (score > bestScore && Array.isArray(item.images) && item.images.length > 0) {
         bestScore = score;
         best = {
-          source: 'Cobasi (Nome)',
+          source: exact ? 'Cobasi (EAN)' : 'Cobasi (Nome)',
           title,
           candidates: selectBestFrontImage(item.images, item.ean || ''),
-          grounding: extractVtexGrounding(prod, item),
+          grounding: exact ? extractVtexGrounding(prod, item) : null,
         };
       }
     }
@@ -544,6 +552,7 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
     const data = await fetchJsonSafe(ep.url, fetchImpl);
     if (data && data.status === 1 && data.product) {
       const p = data.product;
+      if ([data.code, p.code].some(code => code && String(code) !== ean)) continue;
       const title = cleanText(p.product_name_pt || p.product_name || '');
       if (!discoveredName && title) {
         discoveredName = title;
@@ -564,7 +573,7 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
         .filter((u) => typeof u === 'string' && u.length > 0);
       const candidates = selectBestFrontImage(urls, ean);
       if (candidates.length > 0) {
-        return { source: ep.name, title: discoveredName, candidates, discoveredName, grounding };
+        return { source: ep.name, title: [p.brands, title, p.quantity].filter(Boolean).join(' '), candidates, discoveredName, grounding };
       }
     }
   }
@@ -575,7 +584,7 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
  * Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) via CORS JSON wrapper fallback.
  * Runs only if primary CORS-native catalogs fail or return a placeholder (e.g. Example 4: 7891000332382).
  */
-async function searchSecondaryVtexByEan(ean, fetchImpl) {
+async function searchSecondaryVtexByEan(ean, fetchImpl, lookupCatalog) {
   const stores = [
     { name: 'Savegnago (EAN)', base: 'https://www.savegnago.com.br' },
     { name: 'Bistek (EAN)', base: 'https://www.bistek.com.br' },
@@ -585,17 +594,9 @@ async function searchSecondaryVtexByEan(ean, fetchImpl) {
     const targetUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(ean)}`;
     const wrapped = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-      const res = await fetchImpl(wrapped, {
-        mode: 'cors',
-        signal: controller ? controller.signal : undefined,
-      });
-      if (timer) clearTimeout(timer);
-      if (!res.ok) continue;
-      const envelope = await res.json();
-      if (!envelope || typeof envelope.contents !== 'string') continue;
-      const data = JSON.parse(envelope.contents);
+      const direct = await lookupCatalog?.(ean, store.base) ?? await fetchJsonSafe(targetUrl, fetchImpl);
+      const envelope = Array.isArray(direct) ? null : await fetchJsonSafe(wrapped, fetchImpl);
+      const data = Array.isArray(direct) ? direct : JSON.parse(envelope?.contents || '[]');
       if (!Array.isArray(data) || data.length === 0) continue;
 
       for (const prod of data) {
@@ -603,7 +604,7 @@ async function searchSecondaryVtexByEan(ean, fetchImpl) {
           if (item.ean === ean && Array.isArray(item.images) && item.images.length > 0) {
             return {
               source: store.name,
-              title: item.nameComplete || prod.productName || '',
+              title: skuTitle(prod, item),
               candidates: selectBestFrontImage(item.images, ean),
               grounding: extractVtexGrounding(prod, item),
             };
@@ -673,7 +674,7 @@ export async function searchProductImage(query, options = {}) {
           originalUrl: candidates[i],
           candidates,
           candidateIndex: i,
-          matchedTitle: matchedTitle || productName || ean,
+          matchedTitle: matchedTitle || '',
           grounding: grounding || capturedGrounding,
           rejectedPlaceholders,
           reason: null,
@@ -711,20 +712,22 @@ export async function searchProductImage(query, options = {}) {
       if (hit) return hit;
     }
 
-    // 3. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
-    const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
-    const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', productName || ean, capturedGrounding);
-    if (cosmosHit) return cosmosHit;
-
-    // 4. Secondary Brazilian VTEX supermarkets (Savegnago, Bistek) when Cosmos had 404, placeholder, or low resolution
+    // 3. Prefer a catalog SKU with its own title over a bare CDN URL.
     if (options.enableSecondaryVtex !== false) {
-      const secondary = await searchSecondaryVtexByEan(ean, fetchImpl);
+      const secondary = await searchSecondaryVtexByEan(ean, fetchImpl, options.lookupCatalog);
       if (secondary?.candidates?.length) {
         const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title, secondary.grounding);
         if (hit) return hit;
       }
     }
+    if (bestLowResFallback) return bestLowResFallback;
+    // 4. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
+    const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
+    const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', '', capturedGrounding);
+    if (cosmosHit) return cosmosHit;
   }
+
+  if (bestLowResFallback) return bestLowResFallback;
 
   // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
   if (productName) {
