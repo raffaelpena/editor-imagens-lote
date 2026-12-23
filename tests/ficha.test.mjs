@@ -471,8 +471,9 @@ test('um GTIN com volume errado não interrompe a busca em outra fonte', async (
     : first(url);
   const hit = await findOfficialPhotoForItem(monster, { fetchImpl });
   assert.equal(hit.photoSource, 'OpenFoodFacts');
-  assert.equal(hit.photoStatus, 'ok');
-  assert.equal(hit.grounding.officialTitle, title);
+  assert.equal(hit.photoStatus, 'check');
+  assert.match(hit.photoCompatLabel, /colaborador/);
+  assert.equal(hit.photoTitle, title);
 });
 
 test('a busca textual não aceita marca trocada nem substitui lata por PET', async () => {

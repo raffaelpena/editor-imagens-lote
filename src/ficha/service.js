@@ -61,6 +61,18 @@ export function findProductDataForItem(item, options = {}) {
   });
 }
 
+export function lookupRetailPhotos(gtin, title, { accessToken, fetchImpl = globalThis.fetch } = {}) {
+  if (!accessToken || !title) return Promise.resolve([]);
+  return fetchImpl(`${SUPABASE_URL}/functions/v1/ecommerce-enrich`, {
+    method: 'POST',
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'lookup-retail-photo', gtin, title }),
+    signal: AbortSignal.timeout(16000),
+  }).then(response => response.ok ? response.json() : null)
+    .then(data => Array.isArray(data?.candidates) ? data.candidates : [])
+    .catch(() => []);
+}
+
 /**
  * Busca a foto oficial real do produto via src/core/image-fetcher.js
  * e executa conferência de compatibilidade de peso e variante contra a Descrição ERP.
@@ -77,7 +89,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
       targetName: item.codSig || item.gtin,
       productName: expectedSku,
     },
-    { ...options, lookupCatalog, verifySku: true }
+    { ...options, lookupCatalog, lookupRetailPhotos: (code, title) => lookupRetailPhotos(code, title, options), verifySku: true }
   );
 
   const details = [

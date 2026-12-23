@@ -3,7 +3,7 @@ import { removePhotoBackground, makeWhiteBackground } from './core/background-re
 import { requestGeminiPhoto } from './core/gemini-photo.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
-import { findOfficialPhotoForItem } from './ficha/service.js';
+import { findOfficialPhotoForItem, lookupRetailPhotos } from './ficha/service.js';
 import { validGtin } from './catalog/model.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
@@ -1932,7 +1932,8 @@ async function startBatchFetch() {
       const label = q.targetName || q.ean || q.productName;
       el.fetchProgressLabel.textContent = `Buscando (${i + 1}/${queries.length}): ${label}`;
 
-      const res = await searchProductImage(q, { requireStudioEdges: true });
+      const res = await searchProductImage(q, { requireStudioEdges: true,
+        lookupRetailPhotos: (code, title) => lookupRetailPhotos(code, title, { accessToken: account?.getAccessToken?.() }) });
       placeholderRejectedCount += res.rejectedPlaceholders?.length || 0;
 
       if (res.found && res.blob) {

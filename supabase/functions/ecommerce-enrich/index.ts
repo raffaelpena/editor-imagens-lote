@@ -2,6 +2,7 @@ import { CATALOG_STORES } from '../../../src/core/sku.js';
 import { lookupProductData, skuImageEvidence } from '../../../src/core/image-fetcher.js';
 import { PET_CATEGORIES } from '../../../src/ficha/categories.js';
 import { validateAiFields } from '../../../src/ficha/model.js';
+import { retailSearchTerm, retailProductLinks, parseTonicaoProduct, parsePetzProduct, parsePetloveResults } from '../../../src/core/retail-sources.js';
 // Supabase Edge Function: ecommerce-enrich
 // Ações:
 //  3. "lookup-sku": consulta VTEX por GTIN em lojas predefinidas.
@@ -207,6 +208,42 @@ Deno.serve(async (request) => {
   }
 
   const action = body.action;
+
+  if (action === 'lookup-retail-photo') {
+    const gtin = typeof body.gtin === 'string' && /^\d{8,14}$/.test(body.gtin) ? body.gtin : '';
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+    if (!title || title.length < 4) return jsonResp(request, 400, { error: 'Informe a descrição do produto.' });
+    const readPage = async (url: string, latin1 = false) => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(7000), redirect: 'error' });
+      if (!response.ok || !/text\/html/i.test(response.headers.get('content-type') || '')) return '';
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > 2_000_000) return '';
+      return new TextDecoder(latin1 ? 'windows-1252' : 'utf-8').decode(bytes);
+    };
+    const sources = [
+      { kind: 'petlove', search: `https://www.petlove.com.br/busca?q=${encodeURIComponent(gtin || retailSearchTerm(title, 'petlove'))}` },
+      { kind: 'tonicao', search: `https://www.tonicaopetshop.com.br/pesquisa.ecm?search_query=${encodeURIComponent(retailSearchTerm(title, 'tonicao'))}` },
+      { kind: 'petz', search: `https://www.petz.com.br/busca?q=${encodeURIComponent(retailSearchTerm(title, 'petz'))}` },
+    ];
+    const findSource = async (source: { kind: string; search: string }) => {
+      try {
+        const listing = await readPage(source.search, source.kind === 'tonicao');
+        if (source.kind === 'petlove') {
+          const first = parsePetloveResults(listing, title, gtin);
+          if (first.length || !gtin) return first;
+          const byName = await readPage(`https://www.petlove.com.br/busca?q=${encodeURIComponent(retailSearchTerm(title, 'petlove'))}`);
+          return parsePetloveResults(byName, title, gtin);
+        }
+        const links = retailProductLinks(listing, source.kind, title).slice(0, 3);
+        const pages = await Promise.all(links.map(link => readPage(link, source.kind === 'tonicao').catch(() => '')));
+        return pages.flatMap(page => source.kind === 'tonicao' ? parseTonicaoProduct(page, gtin) : parsePetzProduct(page, title, gtin));
+      } catch { return []; }
+    };
+    const petlove = await findSource(sources[0]);
+    if (petlove.some(row => row.exact)) return jsonResp(request, 200, { candidates: petlove });
+    const other = await Promise.all(sources.slice(1).map(findSource));
+    return jsonResp(request, 200, { candidates: [...petlove, ...other.flat()].slice(0, 10) });
+  }
 
   if (action === 'analyze-photo' || action === 'improve-photo') {
     const imageBase64 = body.imageBase64;

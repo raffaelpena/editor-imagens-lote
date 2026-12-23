@@ -769,7 +769,7 @@ export async function searchProductImage(query, options = {}) {
       const asset = candidates[i];
       if (options.excludePhotoUrl && imageIdentity(asset) === imageIdentity(options.excludePhotoUrl)) continue;
       const assetName = String(asset).split(/[?#]/)[0].split('/').pop();
-      const imageCodes = (assetName.match(/\b\d{8,14}\b/g) || []).filter(validGtin);
+      const imageCodes = (assetName.match(/(?<!\d)\d{8,14}(?!\d)/g) || []).filter(validGtin);
       if (strict && ean && imageCodes.length && !imageCodes.includes(ean)) {
         conflicts.add(`${source}: arquivo identifica outro GTIN`);
         continue;
@@ -783,10 +783,12 @@ export async function searchProductImage(query, options = {}) {
       const complete = expected ? matchesSkuName(expected, reference) && measures(reference).length > 0 &&
         (!packageType(expected) || packageType(expected) === packageType(reference))
         : measures(reference).length > 0;
-      const confirmed = Boolean(strict && linked && complete);
+      const community = source === 'OpenPetFoodFacts' || source === 'OpenFoodFacts';
+      const confirmed = Boolean(strict && linked && complete && !community);
       const reviewReason = !evidence.exact ? (source === 'Bluesoft Cosmos' ? 'O endereço da imagem contém o GTIN, mas falta vínculo verificável com o SKU' : 'Correspondência inferida pelo nome')
         : !linked ? 'Imagem genérica, compartilhada ou sem associação exclusiva com o SKU'
-        : !complete ? 'Falta comprovar medida ou variante no título do SKU' : '';
+        : !complete ? 'Falta comprovar medida ou variante no título do SKU'
+        : community ? 'Foto enviada por colaborador; confira se é imagem de estúdio da unidade' : '';
       const res = await fetchAndValidateImage(asset, strict ? { ...options, fetchImpl } : options);
       if (res.ok) {
         const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
@@ -853,12 +855,6 @@ export async function searchProductImage(query, options = {}) {
     if (openFacts.discoveredName && !productName) {
       productName = expandPhotoQuery(openFacts.discoveredName);
     }
-    for (const data of strict ? openFacts.photoResults : [openFacts]) {
-      if (!data.candidates.length) continue;
-      const hit = await tryCandidates(data.candidates, data.source, data.title, data.grounding, data);
-      if (hit) return hit;
-    }
-
     // 3. Prefer a catalog SKU with its own title over a bare CDN URL.
     if (options.enableSecondaryVtex !== false) {
       const stores = await Promise.all(CATALOG_STORES.map(store => searchVtexStore(store, ean, fetchImpl, options.lookupCatalog)));
@@ -867,12 +863,36 @@ export async function searchProductImage(query, options = {}) {
         if (hit) return hit;
       }
     }
+    if (options.lookupRetailPhotos && productName) {
+      const retail = await options.lookupRetailPhotos(ean, productName);
+      for (const candidate of retail || []) {
+        if (!candidate?.candidates?.length) continue;
+        const hit = await tryCandidates(candidate.candidates, candidate.source, candidate.title, candidate.grounding, candidate);
+        if (hit) return hit;
+      }
+    }
+    // Fotos comunitárias podem ser úteis para conferência, mas não confirmam
+    // automaticamente que a imagem é uma foto de catálogo daquele SKU.
+    for (const data of strict ? openFacts.photoResults : []) {
+      if (!data.candidates.length) continue;
+      const hit = await tryCandidates(data.candidates, data.source, data.title, data.grounding, data);
+      if (hit) return hit;
+    }
     // A evidência de GTIN exato prevalece sobre uma foto apenas inferida pelo nome.
     if (!strict && bestFallback?.priority === 3) return bestFallback;
     // 4. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
     const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', '', capturedGrounding);
     if (cosmosHit) return cosmosHit;
+  }
+
+  if (!ean && options.lookupRetailPhotos && productName) {
+    const retail = await options.lookupRetailPhotos('', productName);
+    for (const candidate of retail || []) {
+      if (!candidate?.candidates?.length) continue;
+      const hit = await tryCandidates(candidate.candidates, candidate.source, candidate.title, candidate.grounding, candidate);
+      if (hit) return hit;
+    }
   }
 
   // 5. Cobasi text search by product name quando o GTIN não deu foto vinculada.
