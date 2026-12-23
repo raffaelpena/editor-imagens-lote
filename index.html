@@ -129,6 +129,8 @@
                 <h2 class="card-title">Lote de imagens</h2>
               </div>
               <div class="workspace-header-actions">
+                <button type="button" class="btn btn-secondary btn-sm hidden" id="btnBatchRemoveBackground" title="Remove o fundo das imagens do lote no navegador. Revise os recortes antes de exportar.">Remover fundos com IA</button>
+                <span id="batchBackgroundStatus" role="status"></span>
                 <div class="segmented" role="group" aria-label="Modo de visualização">
                   <button type="button" id="btnViewList" class="active" title="Visualização em lista">Lista</button>
                   <button type="button" id="btnViewGrid" title="Visualização em grade">Grade</button>
@@ -577,6 +579,8 @@
         <div class="photo-preview-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoCrop">Recortar</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoDark">Remover fundo escuro</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoRemoveBackground">Remover fundo com IA</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="btnPhotoRestoreOriginal">Restaurar original</button>
           <button type="button" class="btn btn-ghost btn-sm hidden" id="btnPhotoReset">Desfazer ajustes</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoSearch">Buscar outra foto</button>
           <label class="btn btn-secondary btn-sm" for="photoReplacementFile">Trocar arquivo</label>

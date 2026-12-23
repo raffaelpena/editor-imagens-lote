@@ -1,4 +1,5 @@
 import { setupAccount } from './cloud/account.js';
+import { removePhotoBackground, makeWhiteBackground } from './core/background-removal.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
 import { findOfficialPhotoForItem } from './ficha/service.js';
@@ -1220,6 +1221,7 @@ function renderImages() {
   el.cntUnmatched.textContent = unmatchedCount;
   el.cntLowRes.textContent = lowResCount;
   el.btnClearImages.classList.toggle('hidden', state.images.length === 0);
+  document.getElementById('btnBatchRemoveBackground').classList.toggle('hidden', state.images.length === 0);
   el.btnDownloadZip.disabled = zipRunning || exportableCount === 0;
   const loadedIds = new Set(state.images.map(img => img.id));
   for (const id of zipFailures.keys()) {
@@ -1340,6 +1342,7 @@ function renderImages() {
         </div>
         <div class="meta-row">
           ${statusBadge}
+          ${img.backgroundReview ? '<span class="badge badge-amber" title="Confira bordas, rótulo e variante após a remoção do fundo">Conferir recorte IA</span>' : ''}
           ${lowRes ? '<span class="badge badge-amber" title="Imagem original abaixo de 600px — recomenda-se revisar">Baixa resolução</span>' : ''}
           ${match.candidates?.length > 1 ? `<select class="catalog-picker" aria-label="Escolher produto">
             <option value="">Escolher produto</option>
@@ -1448,6 +1451,7 @@ async function openPreviewModal(img) {
     el.previewCanvas.height = canvas.height;
     el.previewCanvas.getContext('2d').drawImage(canvas, 0, 0);
     photoButton('btnPhotoReset').classList.toggle('hidden', !img.photoEdit);
+    photoButton('btnPhotoRestoreOriginal').classList.toggle('hidden', !img.backgroundOriginal);
     if (img.photoEdit?.removeDark && !darkRemoved) {
       photoButton('photoEditStatus').textContent = 'Fundo irregular ou encostado na embalagem. Recorte ou busque outra foto.';
     }
@@ -1541,6 +1545,72 @@ photoButton('btnPhotoDark').addEventListener('click', () => {
   if (!img) return;
   img.photoEdit = { ...img.photoEdit, removeDark: true };
   openPreviewModal(img);
+});
+photoButton('btnPhotoRemoveBackground').addEventListener('click', async () => {
+  const img = currentPhoto();
+  if (!img) return;
+  const button = photoButton('btnPhotoRemoveBackground');
+  const status = photoButton('photoEditStatus');
+  button.disabled = true;
+  status.textContent = 'Baixando modelo e removendo fundo no navegador…';
+  try {
+    const cutout = await removePhotoBackground(img.file, { progress: (key, current, total) => {
+      if (currentPhoto() === img && total) status.textContent = `Preparando remoção de fundo: ${Math.round(current / total * 100)}%`;
+    } });
+    const file = await makeWhiteBackground(cutout, img.file);
+    if (currentPhoto() !== img) return;
+    const original = img.backgroundOriginal || { file: img.file, source: img.source, originalPhotoUrl: img.originalPhotoUrl };
+    await replacePreviewPhoto(img, file, { backgroundOriginal: original, backgroundReview: true, source: img.source });
+    if (currentPhoto() === img) photoButton('photoEditStatus').textContent = 'Fundo removido e substituído por branco. Confira as bordas e o rótulo antes de exportar.';
+  } catch (error) {
+    if (currentPhoto() === img) status.textContent = `Não foi possível remover o fundo: ${error.message}. A imagem original foi mantida.`;
+  } finally {
+    button.disabled = false;
+  }
+});
+photoButton('btnPhotoRestoreOriginal').addEventListener('click', async () => {
+  const img = currentPhoto();
+  if (!img?.backgroundOriginal) return;
+  const original = img.backgroundOriginal;
+  await replacePreviewPhoto(img, original.file, { source: original.source, originalPhotoUrl: original.originalPhotoUrl, backgroundOriginal: undefined, backgroundReview: false });
+});
+
+photoButton('btnBatchRemoveBackground').addEventListener('click', async () => {
+  const images = [...state.images];
+  if (!images.length || !window.confirm(`Remover o fundo de ${images.length} imagem(ns) e colocar branco? Revise cada recorte antes de exportar.`)) return;
+  const button = photoButton('btnBatchRemoveBackground');
+  const status = photoButton('batchBackgroundStatus');
+  button.disabled = true;
+  let done = 0;
+  let failed = 0;
+  try {
+    for (const [index, img] of images.entries()) {
+      status.textContent = `Removendo fundo ${index + 1}/${images.length}…`;
+      try {
+        const cutout = await removePhotoBackground(img.file);
+        const file = await makeWhiteBackground(cutout, img.file);
+        if (!state.images.includes(img)) continue;
+        const url = URL.createObjectURL(file);
+        try {
+          const decoded = await loadImageElement(url);
+          img.backgroundOriginal ||= { file: img.file, source: img.source, originalPhotoUrl: img.originalPhotoUrl };
+          URL.revokeObjectURL(img.url);
+          Object.assign(img, { file, url, size: file.size, width: decoded.naturalWidth, height: decoded.naturalHeight,
+            photoEdit: undefined, photoReplaced: true, backgroundReview: true });
+          done++;
+          renderImages();
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          throw error;
+        }
+      } catch {
+        failed++;
+      }
+    }
+    status.textContent = `${done} fundo(s) removido(s); ${failed} falha(s). Confira os recortes antes de exportar.`;
+  } finally {
+    button.disabled = false;
+  }
 });
 photoButton('btnPhotoReset').addEventListener('click', () => {
   const img = currentPhoto();
