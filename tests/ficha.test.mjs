@@ -379,7 +379,7 @@ test('cupom respeita todos os limites da interface, inclusive na reaplicação',
 });
 
 const monster = createFichaItem({ gtin: beverages[0][1], erpDescription: beverages[0][0] });
-const title = 'Energético Monster Ultra Strawberry 473 ml';
+const title = 'Energético Monster Ultra Strawberry Lata 473 ml';
 function catalogItem(nameComplete, ean, id = 'front') {
   return { nameComplete, ean, images: [{ imageUrl: 'https://example.org/' + id + '.jpg' }] };
 }
@@ -462,7 +462,7 @@ test('um GTIN com volume errado não interrompe a busca em outra fonte', async (
 });
 
 test('a busca textual não aceita marca trocada nem substitui lata por PET', async () => {
-  for (const other of ['Energético Outra Ultra Strawberry Lata 473 ml', title + ' PET']) {
+  for (const other of ['Energético Outra Ultra Strawberry Lata 473 ml', title.replace('Lata', 'PET')]) {
     const hit = await findOfficialPhotoForItem(monster, { fetchImpl: simulatedCatalog([catalogItem(other)], true) });
     assert.equal(hit.found, false);
   }
@@ -599,4 +599,81 @@ test('busca multifuente por GTIN ignora variante incompatível e identifica conf
   });
   assert.equal(data.officialTitle, 'Matte Leão Guaraná PET 300 ml');
   assert.deepEqual(data.sources, ['Prezunic (EAN)', 'Drogaria Venancio (EAN)']);
+});
+
+test('foto compartilhada entre SKUs de 12 e 15 kg permanece em conferência', async () => {
+  const item = createFichaItem({ gtin: '7896048914958', erpDescription: 'Guabi Natural Cães Adultos Médios Frango e Arroz 15 kg' });
+  const shared = 'https://example.org/arquivos/ids/11-500-500/frente.jpg';
+  const other = catalogItem('Guabi Natural Cães Adultos Médios Frango e Arroz 12 kg', '7896048917898');
+  other.images = [{ imageUrl: shared.replace('500-500', '300-300') }];
+  const exact = catalogItem(item.erpDescription, item.gtin);
+  exact.images = [{ imageUrl: shared }];
+  const photo = await findOfficialPhotoForItem(item, { fetchImpl: simulatedCatalog([other, exact]) });
+  assert.equal(photo.photoStatus, 'check');
+  assert.match(photo.photoCompatLabel, /compartilhada/i);
+  assert.equal(photo.grounding, null);
+});
+
+test('produto com GTIN exato descarta placeholder, caixa logística e variante incompatível', async () => {
+  const product = createFichaItem({ gtin: '7896048915016', erpDescription: 'Guabi Natural Cães Adultos Grandes Frango 300 g CX4X6X300G' });
+  const reference = 'Guabi Natural Cães Adultos Grandes Frango 300 g';
+  const samples = [
+    catalogItem(reference, product.gtin, 'sem-imagem'),
+    catalogItem(reference + ' CX4X6X300G', product.gtin),
+    catalogItem(reference.replace('Adultos Grandes Frango', 'Filhotes Pequenos Cordeiro'), product.gtin),
+  ];
+  for (const row of samples) {
+    const result = await findOfficialPhotoForItem(product, { fetchImpl: simulatedCatalog([row]) });
+    assert.equal(result.photoStatus, 'not_found');
+    assert.equal(result.file, null);
+  }
+  const found = await findOfficialPhotoForItem(product, { fetchImpl: simulatedCatalog([catalogItem(reference, product.gtin)]) });
+  assert.equal(found.photoStatus, 'ok');
+});
+
+test('GTIN inválido permite consulta por nome, GTIN válido preserva zeros e falha fica visível', async () => {
+  const item = { ...monster, gtin: '01234565' };
+  const match = catalogItem(title, item.gtin);
+  const simulated = simulatedCatalog([match]);
+  const requests = [];
+  const good = await findOfficialPhotoForItem(item, { fetchImpl: (url, opts) => {
+    requests.push(url);
+    return simulated(url, opts);
+  }});
+  assert.ok(requests.some(url => url.includes('alternateIds_Ean:01234565')));
+  assert.equal(good.photoStatus, 'ok');
+  const inferred = await findOfficialPhotoForItem({ ...item, gtin: '01234564' }, {
+    fetchImpl: simulatedCatalog([match], true),
+  });
+  assert.equal(inferred.photoStatus, 'check');
+  assert.match(inferred.photoCompatDetails.join(' '), /GTIN inválido/);
+  const unavailable = await findOfficialPhotoForItem(item, {
+    fetchImpl: async () => new Response(null, { status: 503 }),
+  });
+  assert.equal(unavailable.photoStatus, 'lookup_failed');
+  assert.ok(unavailable.photoCompatDetails.some(detail => detail.includes('www.cobasi.com.br')));
+});
+
+test('Guabi por nome usa expansão contextual e igualdade unitária', async () => {
+  const item = createFichaItem({ erpDescription: 'GN CAO AD ME FRA&AR INTE SC15KG' });
+  const expanded = 'Guabi Natural Cães Adultos Médios Frango e Arroz Integral 15 kg';
+  const simulate = simulatedCatalog([catalogItem('Ração Guabi Natural Cães Adultos Médio Frango e Arroz Integral 15 kg', '7896048914958')], true);
+  const requested = [];
+  const photo = await findOfficialPhotoForItem(item, {
+    fetchImpl: async url => {
+      requested.push(decodeURIComponent(url));
+      return simulate(url);
+    },
+  });
+  assert.ok(requested.some(url => url.endsWith('/' + expanded)));
+  assert.equal(photo.photoStatus, 'check');
+  assert.equal(photo.grounding, null);
+});
+
+test('um arquivo que identifica outro GTIN não confirma a imagem do SKU', async () => {
+  const photo = await findOfficialPhotoForItem(monster, {
+    fetchImpl: simulatedCatalog([catalogItem(title, monster.gtin, '7891098042569')]),
+  });
+  assert.equal(photo.photoStatus, 'not_found');
+  assert.match(photo.photoCompatDetails.join(' '), /outro GTIN/);
 });

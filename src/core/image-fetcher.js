@@ -1,4 +1,4 @@
-import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType } from './sku.js';
+import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType, isLogisticsPack, photoVariantConflict } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
 // - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
@@ -6,6 +6,7 @@ import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSk
 // - CORS-safe multi-source cascade (Cobasi VTEX API, OpenPetFoodFacts, OpenFoodFacts, Cosmos via wsrv.nl)
 
 import { cleanText, sanitizeFilenamePart } from './rules.js';
+import { validGtin } from '../catalog/model.js';
 
 export const PREFERRED_MIN_DIM = 800;
 export const LOW_RES_THRESHOLD = 600;
@@ -143,7 +144,7 @@ export function selectBestFrontImage(images, ean = '') {
 
   images.forEach((entry, index) => {
     const url = typeof entry === 'string' ? entry : entry?.imageUrl || entry?.url || '';
-    if (!url || seen.has(url) || isPlaceholderUrl(url)) return;
+    if (!/^https?:\/\//i.test(url) || seen.has(url) || isPlaceholderUrl(url)) return;
     seen.add(url);
 
     const label = typeof entry === 'object' ? String(entry?.imageLabel || '') : '';
@@ -454,6 +455,21 @@ function skuTitle(prod, item) {
   return item?.nameComplete || [prod.productTitle || prod.productName, item?.name].filter(Boolean).join(' ');
 }
 
+function imageIdentity(url) {
+  const path = String(url).split(/[?#]/)[0];
+  return path.match(/\/arquivos\/ids\/(\d+)/i)?.[1] || path;
+}
+
+export function skuImageEvidence(product, sku) {
+  const siblings = (product.items || []).filter(other => other !== sku);
+  const shared = new Set(siblings.flatMap(other => selectBestFrontImage(other.images).map(imageIdentity)));
+  const supportedTitle = sku.nameComplete || sku.name || (siblings.length === 0 ? skuTitle(product, sku) : '');
+  return {
+    skuTitleVerified: Boolean(supportedTitle) && sku.skuTitleVerified !== false,
+    sharedImages: [...shared, ...(sku.sharedImages || [])],
+  };
+}
+
 function extractVtexGrounding(prod, item) {
   const attributes = {};
   const specKeys = Array.isArray(prod?.allSpecifications) ? prod.allSpecifications : [];
@@ -488,6 +504,8 @@ async function searchCobasiByEan(ean, fetchImpl, metadataOnly = false) {
     for (const item of prod.items || []) {
       if (item.ean === ean && (metadataOnly || (Array.isArray(item.images) && item.images.length > 0))) {
         return {
+          ...skuImageEvidence(prod, item),
+          exact: true,
           source: 'Cobasi (EAN)',
           title: skuTitle(prod, item),
           candidates: selectBestFrontImage(item.images, ean),
@@ -502,17 +520,15 @@ async function searchCobasiByEan(ean, fetchImpl, metadataOnly = false) {
 /**
  * Searches Cobasi VTEX public catalog API by product name text.
  */
-async function searchCobasiByText(productName, fetchImpl, ean) {
-  if (!productName || productName.trim().length < 3) return null;
+async function searchCobasiByText(productName, fetchImpl, ean, expectedSku = productName, multiple = false) {
+  if (!productName || productName.trim().length < 3) return multiple ? [] : null;
   const data = await fetchJsonSafe(
     `https://www.cobasi.com.br/api/catalog_system/pub/products/search/${encodeURIComponent(productName.trim())}`,
     fetchImpl
   );
-  if (!Array.isArray(data) || data.length === 0) return null;
+  if (!Array.isArray(data) || data.length === 0) return multiple ? [] : null;
 
-  let best = null;
-  let bestScore = 0;
-
+  const matches = [];
 
   for (const prod of data) {
     for (const item of prod.items || []) {
@@ -520,28 +536,31 @@ async function searchCobasiByText(productName, fetchImpl, ean) {
       if (ean && item.ean && item.ean !== ean) continue;
       const exact = ean && item.ean === ean;
       const reference = [prod.brand, title].filter(Boolean).join(' ');
-      if (!exact && !plausibleSkuName(productName, reference)) continue;
-      const full = matchesSkuName(productName, reference);
-      const score = exact ? 3 : full ? 2 : scoreProductNameMatch(productName, title);
-      if (score > bestScore && Array.isArray(item.images) && item.images.length > 0) {
-        bestScore = score;
-        best = {
+      if (!exact && !plausibleSkuName(expectedSku, reference)) continue;
+      const full = matchesSkuName(expectedSku, reference);
+      const score = exact ? 3 : full ? 2 : scoreProductNameMatch(expectedSku, title);
+      if (score >= 0.65 && Array.isArray(item.images) && item.images.length) {
+        matches.push({
+          score,
+          ...skuImageEvidence(prod, item),
+          exact: Boolean(exact),
           source: exact ? 'Cobasi (EAN)' : 'Cobasi (Nome)',
           title,
           candidates: selectBestFrontImage(item.images, item.ean || ''),
           grounding: exact ? extractVtexGrounding(prod, item) : null,
-        };
+        });
       }
     }
   }
 
-  return bestScore >= 0.65 ? best : null;
+  matches.sort((a, b) => b.score - a.score);
+  return multiple ? matches : matches[0] || null;
 }
 
 /**
  * Searches OpenPetFoodFacts & OpenFoodFacts (both CORS-enabled: Access-Control-Allow-Origin: *).
  */
-async function searchOpenFactsByEan(ean, fetchImpl) {
+async function searchOpenFactsByEan(ean, fetchImpl, strict = false) {
   const endpoints = [
     { name: 'OpenPetFoodFacts', url: `https://world.openpetfoodfacts.org/api/v0/product/${encodeURIComponent(ean)}.json` },
     { name: 'OpenFoodFacts', url: `https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(ean)}.json` },
@@ -549,11 +568,14 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
 
   let discoveredName = '';
   let discoveredGrounding = null;
+  const photoResults = [];
   for (const ep of endpoints) {
     const data = await fetchJsonSafe(ep.url, fetchImpl);
     if (data && data.status === 1 && data.product) {
       const p = data.product;
       if ([data.code, p.code].some(code => code && String(code) !== ean)) continue;
+      const exact = [data.code, p.code].some(code => String(code) === ean);
+      if (strict && !exact) continue;
       const title = cleanText(p.product_name_pt || p.product_name || '');
       if (!discoveredName && title) {
         discoveredName = title;
@@ -571,15 +593,19 @@ async function searchOpenFactsByEan(ean, fetchImpl) {
       if (!discoveredGrounding && (grounding.officialTitle || grounding.brand)) {
         discoveredGrounding = grounding;
       }
-      const urls = [p.image_front_url, p.image_url, p.selected_images?.front?.display?.pt, p.selected_images?.front?.display?.en]
+      const urls = [p.image_front_url, strict ? null : p.image_url, p.selected_images?.front?.display?.pt, p.selected_images?.front?.display?.en]
         .filter((u) => typeof u === 'string' && u.length > 0);
       const candidates = selectBestFrontImage(urls, ean);
       if (candidates.length > 0) {
-        return { source: ep.name, title: [p.brands, title, p.quantity].filter(Boolean).join(' '), candidates, discoveredName, grounding };
+        const result = { exact, skuTitleVerified: Boolean(title), source: ep.name,
+          title: [p.brands, title, p.quantity].filter(Boolean).join(' '),
+          candidates, discoveredName, grounding };
+        if (!strict) return result;
+        photoResults.push(result);
       }
     }
   }
-  return { source: null, title: discoveredName, candidates: [], discoveredName, grounding: discoveredGrounding };
+  return { source: null, title: discoveredName, candidates: [], discoveredName, grounding: discoveredGrounding, photoResults };
 }
 
 /**
@@ -602,6 +628,8 @@ async function searchVtexStore(store, ean, fetchImpl, lookupCatalog, metadataOnl
         if (!metadataOnly && !candidates.length) continue;
         const grounding = extractVtexGrounding(prod, item);
         return {
+          ...skuImageEvidence(prod, item),
+          exact: true,
           source: store.name,
           title: grounding.officialTitle,
           candidates,
@@ -660,7 +688,23 @@ function catalogReference(data) {
  * - Returns File-ready Blob + candidateUrls so user can switch angles in Preview modal
  */
 export async function searchProductImage(query, options = {}) {
-  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const strict = Boolean(options.verifySku);
+  const failures = new Set();
+  const conflicts = new Set();
+  const request = options.fetchImpl || globalThis.fetch;
+  const fetchImpl = strict ? async (url, init) => {
+    const host = new URL(url).hostname;
+    try {
+      const response = await request(url, init);
+      if (!response.ok && ![404, 410].includes(response.status)) failures.add(host);
+      if (response.ok && /catalog_system|\/api\/v0\/|api\.allorigins\.win/.test(url) &&
+        /text\/html/i.test(response.headers.get('content-type') || '')) failures.add(host);
+      return response;
+    } catch (error) {
+      failures.add(host);
+      throw error;
+    }
+  } : request;
   const preferredMinDim = options.preferredMinDim ?? PREFERRED_MIN_DIM;
   const ean = cleanText(query.ean || '');
   const targetName = cleanText(query.targetName || '');
@@ -690,20 +734,50 @@ export async function searchProductImage(query, options = {}) {
     }
   };
 
-  const tryCandidates = async (candidates, source, matchedTitle, grounding = null) => {
+  const tryCandidates = async (candidates, source, matchedTitle, grounding = null, evidence = {}) => {
     const reference = [grounding?.brand, matchedTitle].filter(Boolean).join(' ');
     const expected = query.expectedSku;
+    const variantConflict = photoVariantConflict(expected, reference);
+    const mismatch = conflictsWithSku(expected, reference) || isLogisticsPack(matchedTitle);
+    if (strict && (mismatch || variantConflict)) {
+      conflicts.add(`${source}: ${matchedTitle} — ${variantConflict || 'medida ou embalagem divergente'}`);
+      return null;
+    }
     const priority = !expected ? 2 : conflictsWithSku(expected, reference) ? 0
       : matchesSkuName(expected, reference) ? 2 : 1;
     if (priority === 2 && grounding && !capturedGrounding) capturedGrounding = grounding;
     let localFallback = null;
     for (let i = 0; i < candidates.length; i++) {
-      const res = await fetchAndValidateImage(candidates[i], options);
+      const asset = candidates[i];
+      const assetName = String(asset).split(/[?#]/)[0].split('/').pop();
+      const imageCodes = (assetName.match(/\b\d{8,14}\b/g) || []).filter(validGtin);
+      if (strict && ean && imageCodes.length && !imageCodes.includes(ean)) {
+        conflicts.add(`${source}: arquivo identifica outro GTIN`);
+        continue;
+      }
+      if (strict && (isLogisticsPack(assetName) || conflictsWithSku(expected || reference, assetName.replace(/[-_]/g, ' ').replace(/\.[^.]+$/, '')))) {
+        conflicts.add(`${source}: arquivo indica medida ou embalagem divergente`);
+        continue;
+      }
+      const linked = evidence.exact && evidence.skuTitleVerified &&
+        !evidence.sharedImages?.includes(imageIdentity(asset));
+      const complete = expected ? matchesSkuName(expected, reference) && measures(reference).length > 0 &&
+        (!packageType(expected) || packageType(expected) === packageType(reference))
+        : measures(reference).length > 0;
+      const confirmed = Boolean(strict && linked && complete);
+      const reviewReason = !evidence.exact ? (source === 'Bluesoft Cosmos' ? 'O endereço da imagem contém o GTIN, mas falta vínculo verificável com o SKU' : 'Correspondência inferida pelo nome')
+        : !linked ? 'Imagem genérica, compartilhada ou sem associação exclusiva com o SKU'
+        : !complete ? 'Falta comprovar medida ou variante no título do SKU' : '';
+      const res = await fetchAndValidateImage(asset, strict ? { ...options, fetchImpl } : options);
       if (res.ok) {
         const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
         const hit = {
           found: true,
-          priority,
+          priority: strict ? (confirmed ? 3 : evidence.exact ? 2 : 1) : priority,
+          confirmed,
+          reviewReason,
+          failures,
+          conflicts,
           blob: res.blob,
           fileName: `${baseName}${ext}`,
           width: res.width,
@@ -712,13 +786,18 @@ export async function searchProductImage(query, options = {}) {
           source,
           url: res.url,
           originalUrl: candidates[i],
-          candidates,
-          candidateIndex: i,
+          candidates: strict ? [asset] : candidates,
+          candidateIndex: strict ? 0 : i,
           matchedTitle: matchedTitle || '',
           grounding: grounding || capturedGrounding,
           rejectedPlaceholders,
           reason: null,
         };
+        if (strict) {
+          considerFallback(hit);
+          if (confirmed) return hit;
+          continue;
+        }
         if (isHighRes(hit)) {
           if (priority === 2) return hit;
           considerFallback(hit);
@@ -739,12 +818,12 @@ export async function searchProductImage(query, options = {}) {
   if (ean) {
     const cobasi = await searchCobasiByEan(ean, fetchImpl);
     if (cobasi?.candidates?.length) {
-      const hit = await tryCandidates(cobasi.candidates, cobasi.source, cobasi.title, cobasi.grounding);
+      const hit = await tryCandidates(cobasi.candidates, cobasi.source, cobasi.title, cobasi.grounding, cobasi);
       if (hit) return hit;
     }
 
     // 2. OpenPetFoodFacts & OpenFoodFacts by EAN
-    const openFacts = await searchOpenFactsByEan(ean, fetchImpl);
+    const openFacts = await searchOpenFactsByEan(ean, fetchImpl, strict);
     if (openFacts.grounding && !capturedGrounding &&
         (!query.expectedSku || matchesSkuName(query.expectedSku, openFacts.title))) {
       capturedGrounding = openFacts.grounding;
@@ -752,8 +831,9 @@ export async function searchProductImage(query, options = {}) {
     if (openFacts.discoveredName && !productName) {
       productName = openFacts.discoveredName;
     }
-    if (openFacts.candidates.length) {
-      const hit = await tryCandidates(openFacts.candidates, openFacts.source, openFacts.title, openFacts.grounding);
+    for (const data of strict ? openFacts.photoResults : [openFacts]) {
+      if (!data.candidates.length) continue;
+      const hit = await tryCandidates(data.candidates, data.source, data.title, data.grounding, data);
       if (hit) return hit;
     }
 
@@ -761,25 +841,32 @@ export async function searchProductImage(query, options = {}) {
     if (options.enableSecondaryVtex !== false) {
       const stores = await Promise.all(CATALOG_STORES.map(store => searchVtexStore(store, ean, fetchImpl, options.lookupCatalog)));
       for (const secondary of stores.filter(Boolean)) {
-        const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title, secondary.grounding);
+        const hit = await tryCandidates(secondary.candidates, secondary.source, secondary.title, secondary.grounding, secondary);
         if (hit) return hit;
       }
     }
-    if (bestFallback) return bestFallback;
+    if (!strict && bestFallback) return bestFallback;
     // 4. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
     const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', '', capturedGrounding);
     if (cosmosHit) return cosmosHit;
   }
 
-  if (bestFallback) return bestFallback;
+  if (!strict && bestFallback) return bestFallback;
 
   // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
   if (productName) {
-    const byText = await searchCobasiByText(productName, fetchImpl, ean);
-    if (byText?.candidates?.length) {
-      const hit = await tryCandidates(byText.candidates, byText.source, byText.title, byText.grounding);
-      if (hit) return hit;
+    const compact = productName.match(/^(Guabi Natural) (.+?)(?: (\d+(?:[.,]\d+)? (?:kg|g|ml|l)))?$/i);
+    const terms = new Set([productName]);
+    if (strict && compact?.[3]) terms.add(`${compact[1]} ${compact[3]}`);
+    for (const term of terms) {
+      const matches = await searchCobasiByText(term, fetchImpl, ean, query.expectedSku || productName, strict);
+      for (const byText of strict ? matches : [matches]) {
+        if (!byText?.candidates?.length) continue;
+        const hit = await tryCandidates(byText.candidates, byText.source, byText.title, byText.grounding, byText);
+        if (hit) return hit;
+      }
+      if (strict && bestFallback) break;
     }
   }
 
@@ -803,6 +890,8 @@ export async function searchProductImage(query, options = {}) {
     matchedTitle: productName || ean,
     grounding: capturedGrounding,
     rejectedPlaceholders,
+    failures,
+    conflicts,
     reason: rejectedPlaceholders.length
       ? `Apenas imagem placeholder encontrada (${rejectedPlaceholders[0].reason})`
       : 'Produto não encontrado nos catálogos consultados',

@@ -1,5 +1,5 @@
 import { CATALOG_STORES } from '../../../src/core/sku.js';
-import { lookupProductData } from '../../../src/core/image-fetcher.js';
+import { lookupProductData, skuImageEvidence } from '../../../src/core/image-fetcher.js';
 import { PET_CATEGORIES } from '../../../src/ficha/categories.js';
 import { validateAiFields } from '../../../src/ficha/model.js';
 // Supabase Edge Function: ecommerce-enrich
@@ -226,7 +226,7 @@ Deno.serve(async (request) => {
           return jsonResp(request, 200, [{
             productName: product.productName, brand: product.brand,
             description: stripHtml(product.description || product.metaTagDescription || '').slice(0, 1800),
-            items: [{ ean: gtin, name: sku.name, nameComplete: sku.nameComplete, images: sku.images }],
+            items: [{ ean: gtin, name: sku.name, nameComplete: sku.nameComplete, images: sku.images, ...skuImageEvidence(product, sku) }],
           }]);
         }
       }

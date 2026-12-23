@@ -266,7 +266,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           ? 'badge-green'
           : item.photoStatus === 'check'
             ? 'badge-amber'
-            : item.photoStatus === 'mismatch' || item.photoStatus === 'not_found'
+            : ['mismatch', 'not_found', 'lookup_failed'].includes(item.photoStatus)
               ? 'badge-danger'
               : 'badge-gray';
 
@@ -484,12 +484,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       if (manual() || !items.includes(item)) return;
       if (hasPhoto() && (!res.file || res.photoStatus !== 'ok')) {
         item.photoStatus = previous;
-        notify('Busca sem confirmação. Foto anterior preservada.', 'warning');
+        notify(res.photoCompatLabel + '. Foto anterior preservada.', 'warning');
         render();
         return;
       }
       item.photoManual = false;
       item.photoStatus = res.photoStatus;
+      item.photoEvidence = res.photoEvidence;
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
       item.photoUrl = res.photoUrl;
@@ -515,8 +516,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         render();
         return;
       }
-      item.photoStatus = 'not_found';
-      item.photoCompatLabel = 'Erro ao buscar foto';
+      item.photoStatus = 'lookup_failed';
+      item.photoCompatLabel = 'Falha de consulta';
       await saveItem(item);
     }
     render();
@@ -654,7 +655,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       cancelBatch = true;
       return;
     }
-    const targets = items.filter((it) => it.photoStatus === 'pending' || it.photoStatus === 'not_found');
+    const targets = items.filter((it) => ['pending', 'check', 'not_found', 'lookup_failed'].includes(it.photoStatus) && !it.photoManual);
     if (!targets.length) {
       notify('Não há itens pendentes de foto.', 'info');
       return;
@@ -664,19 +665,23 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     dom.btnSearchAll.textContent = 'Parar busca';
     dom.progressWrap.classList.remove('hidden');
 
-    let found = 0;
+    const counts = { confirmed: 0, review: 0, missing: 0, failed: 0 };
     try {
       for (let i = 0; i < targets.length; i++) {
         if (cancelBatch) break;
         const it = targets[i];
         dom.progressLabel.textContent = `Buscando (${i + 1}/${targets.length}): ${it.codSig || it.gtin || it.erpDescription}`;
         await searchPhotoForSingle(it);
-        if (it.photoStatus !== 'not_found') found++;
+        if (it.photoStatus === 'ok' && it.photoEvidence === 'gtin') counts.confirmed++;
+        if (it.photoStatus === 'check') counts.review++;
+        if (it.photoStatus === 'not_found') counts.missing++;
+        if (it.photoStatus === 'lookup_failed') counts.failed++;
         const pct = Math.round(((i + 1) / targets.length) * 100);
         dom.progressFill.style.width = `${pct}%`;
         dom.progressPct.textContent = `${pct}%`;
       }
-      notify(`Busca concluída: ${found}/${targets.length} foto(s) localizada(s).`, found > 0 ? 'success' : 'warning');
+      notify(`${counts.confirmed} confirmadas pelo GTIN · ${counts.review} para conferir · ${counts.missing} sem foto · ${counts.failed} consultas incompletas.`,
+        counts.confirmed > 0 ? 'success' : 'warning');
     } finally {
       isSearchingBatch = false;
       cancelBatch = false;
@@ -860,7 +865,6 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoManual = true;
       item.photoStatus = 'ok';
       item.photoCompatLabel = 'Foto confirmada manualmente';
-      restoreMissingFields(item, erpLimit);
       await saveItem(item);
       render();
     } else if (action === 'next-angle') {

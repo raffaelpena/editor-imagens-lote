@@ -456,7 +456,7 @@ function categoryFor(raw, unit) {
 
 export function savedProductData(item) {
   if (item.grounding?.officialTitle) return item.grounding;
-  if (!item.gtin || !item.photoTitle || item.photoStatus === 'mismatch') return null;
+  if (!item.gtin || !item.photoTitle || item.photoStatus !== 'ok' || item.photoEvidence === 'review') return null;
   if (!/\(EAN\)$|^Open(?:Pet)?FoodFacts$/.test(item.photoSource)) return null;
   return { officialTitle: item.photoTitle, source: item.photoSource };
 }
@@ -645,7 +645,7 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
 
 export function getItemOverallStatus(item, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
   const overLimit = (item.erpShortName || '').length > erpLimit;
-  const hasPhotoAlert = item.photoStatus === 'mismatch' || item.photoStatus === 'check' || item.photoStatus === 'not_found';
+  const hasPhotoAlert = ['mismatch', 'check', 'not_found', 'lookup_failed'].includes(item.photoStatus);
   const hasConflictAlert = Boolean(item.aiConflictAlert);
   if (overLimit || hasPhotoAlert || hasConflictAlert) return 'alert';
   const hasTexts = Boolean(item.ecommerceName && item.erpShortName && item.category && item.linearDescription);

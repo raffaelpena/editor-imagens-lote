@@ -542,6 +542,66 @@ function editorSuite(offline) {
     assert.deepEqual(result, [true, 'MANUAL 473ML', 'true', 'MONSTER UL STR 473ML']);
   });
 
+  test('Ficha mantém a candidata fora do cadastro e preserva a foto escolhida manualmente', async () => {
+    const result = await evaluate(`(async () => {
+      navFicha.click();
+      fichaBatchInput.value = '7896048914958';
+      fichaBtnAddLines.click();
+      const wait = async selector => {
+        for (let i = 0; i < 100; i++) {
+          const element = fichaList.querySelector(selector);
+          if (element) return element;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('Elemento não apareceu: ' + selector);
+      };
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 320;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#509c31';
+      ctx.fillRect(0, 0, 320, 320);
+      ctx.fillStyle = '#352395';
+      ctx.fillRect(35, 40, 250, 120);
+      const png = await new Promise(resolve => canvas.toBlob(resolve));
+      const blob = new Blob([png, new Uint8Array(2000)], { type: 'image/png' });
+      const imageUrl = 'https://example.org/frente.png';
+      const images = [{ imageUrl }];
+      const search = await wait('[data-action=search-photo]');
+      const originalFetch = window.fetch;
+      let calls = 0;
+      window.fetch = async url => {
+        calls++;
+        if (url === imageUrl) return new Response(blob);
+        if (url.includes('cobasi') && url.includes('alternateIds_Ean')) {
+          return Response.json([{ items: [
+            { ean: '7896048914958', nameComplete: 'Guabi Natural Adultos Frango 15 kg', images },
+            { ean: '7896048917898', nameComplete: 'Guabi Natural Adultos Frango 12 kg', images },
+          ] }]);
+        }
+        return new Response(null, { status: 404 });
+      };
+      try {
+        search.click();
+        await wait('[data-action=confirm-photo]');
+        const before = fichaList.querySelector('[data-field=ecommerceName]').value;
+        const blocked = fichaList.querySelector('[data-action=send-editor]').disabled;
+        fichaList.querySelector('[data-action=confirm-photo]').click();
+        await wait('[data-action=send-editor]:not([disabled])');
+        const selected = fichaList.querySelector('.ficha-photo-box img').src;
+        const priorCalls = calls;
+        fichaList.querySelector('[data-action=search-photo]').click();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return [before, blocked, calls === priorCalls, selected === fichaList.querySelector('.ficha-photo-box img').src,
+          fichaList.querySelector('[data-field=ecommerceName]').value];
+      } finally {
+        window.fetch = originalFetch;
+        fichaList.querySelector('[data-action=remove]').click();
+        navEditor.click();
+      }
+    })()`);
+    assert.deepEqual(result, ['', true, true, true, '']);
+  });
+
   test('2. Multiple real images import with accurate natural dimensions', async () => {
     const doc = await cdp.send('DOM.getDocument', { depth: -1 }, sessionId);
     const { nodeId } = await cdp.send(

@@ -1,4 +1,5 @@
-import { matchesSkuName, conflictsWithSku } from '../core/sku.js';
+import { expandPhotoQuery } from '../core/sku.js';
+import { validGtin } from '../catalog/model.js';
 import { validateAiFields, savedProductData, productReference } from './model.js';
 // Serviço de busca de fotos reais, conferência de peso/variante e preparo de arquivo <COD_SIG>.jpg para o Editor em Lote
 
@@ -26,7 +27,7 @@ export function buildTargetPhotoFilename(item, mime = 'image/jpeg') {
  * Monta uma URL de busca pronta no Google Imagens para fallback manual.
  */
 export function buildGoogleImagesUrl(item) {
-  const parts = [item.gtin, item.ecommerceName || item.erpDescription].filter(Boolean);
+  const parts = [item.gtin, expandPhotoQuery(item.erpDescription || item.ecommerceName)].filter(Boolean);
   return `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(parts.join(' '))}`;
 }
 
@@ -66,75 +67,62 @@ export function findProductDataForItem(item, options = {}) {
  */
 export async function findOfficialPhotoForItem(item, options = {}) {
   const lookupCatalog = catalogLookup(options);
+  const gtin = String(item.gtin || '').trim();
+  const valid = validGtin(gtin);
+  const expectedSku = expandPhotoQuery(item.erpDescription || item.ecommerceName);
   const res = await searchProductImage(
     {
-      ean: item.gtin,
-      expectedSku: item.erpDescription || item.ecommerceName,
+      ean: valid ? gtin : '',
+      expectedSku,
       targetName: item.codSig || item.gtin,
-      productName: item.ecommerceName || item.erpDescription,
+      productName: expectedSku,
     },
-    { ...options, lookupCatalog }
+    { ...options, lookupCatalog, verifySku: true }
   );
 
+  const details = [
+    ...(!valid ? [gtin ? 'GTIN inválido — revisar código' : 'GTIN ausente — busca pelo nome'] : []),
+    ...(res.conflicts || []),
+    ...[...(res.failures || [])].map(host => `Falha de consulta: ${host}`),
+  ];
   if (!res.found || !res.blob) {
     return {
       found: false,
-      photoStatus: 'not_found',
+      photoStatus: res.failures?.size ? 'lookup_failed' : 'not_found',
+      photoEvidence: '',
       photoSource: '',
       photoTitle: '',
       photoUrl: '',
       photoWidth: 0,
       photoHeight: 0,
-      photoCompatLabel: res.reason || 'Foto oficial não encontrada',
-      photoCompatDetails: [],
+      photoCompatLabel: res.failures?.size ? 'Consulta incompleta — fontes indisponíveis' : 'Sem foto',
+      photoCompatDetails: [res.reason, ...details].filter(Boolean),
       photoCandidates: [],
       photoCandidateIndex: 0,
-      grounding: res.grounding || null,
+      grounding: null,
       file: null,
     };
   }
 
-  const compat = checkPhotoCompatibility(
-    item.erpDescription || item.ecommerceName,
-    `${res.matchedTitle || ''} ${res.originalUrl || ''}`
-  );
-
-  const inferred = res.source === 'Cobasi (Nome)';
-  const expected = item.erpDescription || item.ecommerceName;
-  const title = res.matchedTitle || '';
-  const reference = [res.grounding?.brand, title].filter(Boolean).join(' ');
-  const uncertain = inferred || res.source === 'Bluesoft Cosmos' ||
-    !matchesSkuName(expected, reference);
-  if (conflictsWithSku(expected, title)) {
-    compat.status = 'mismatch';
-    compat.label = 'Medida ou embalagem divergente';
-  } else if (uncertain && compat.status !== 'mismatch') {
-    compat.status = 'check';
-    compat.label = inferred ? 'Inferida pelo nome — conferir variante' : 'Conferir variante';
-  }
-  const lowRes = isLowResolution(res.width, res.height);
-  const details = [...compat.details];
-  if (lowRes) {
+  if (isLowResolution(res.width, res.height)) {
     details.push(`Resolução original baixa (${res.width}×${res.height}px)`);
   }
-
   const fileName = buildTargetPhotoFilename(item, res.blob.type || 'image/jpeg');
-  const file = new File([res.blob], fileName, { type: res.blob.type || 'image/jpeg' });
-
   return {
     found: true,
-    photoStatus: compat.status, // 'ok' | 'check' | 'mismatch'
+    photoStatus: res.confirmed ? 'ok' : 'check',
+    photoEvidence: res.confirmed ? 'gtin' : 'review',
     photoSource: res.source || '',
     photoTitle: res.matchedTitle || '',
     photoUrl: res.originalUrl || res.url || '',
     photoWidth: res.width || 0,
     photoHeight: res.height || 0,
-    photoCompatLabel: compat.label,
+    photoCompatLabel: res.confirmed ? 'Confirmada pelo GTIN' : `Para conferir — ${res.reviewReason}`,
     photoCompatDetails: details,
     photoCandidates: res.candidates || [],
     photoCandidateIndex: res.candidateIndex ?? 0,
-    grounding: inferred || compat.status === 'mismatch' || (expected && uncertain) ? null : res.grounding || null,
-    file,
+    grounding: res.confirmed ? res.grounding || null : null,
+    file: new File([res.blob], fileName, { type: res.blob.type || 'image/jpeg' }),
   };
 }
 
