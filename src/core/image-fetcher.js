@@ -1,5 +1,5 @@
 import { hasStudioEdges, hasUniformDarkEdges } from './image-processor.js';
-import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType, isLogisticsPack, photoVariantConflict } from './sku.js';
+import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType, isLogisticsPack, photoVariantConflict, expandPhotoQuery } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
 // - Smart front-packaging selection (avoids back/nutrition-facts photos like "-2.webp")
@@ -724,7 +724,8 @@ export async function searchProductImage(query, options = {}) {
   const preferredMinDim = options.preferredMinDim ?? PREFERRED_MIN_DIM;
   const ean = cleanText(query.ean || '');
   const targetName = cleanText(query.targetName || '');
-  let productName = cleanText(query.productName || '');
+  const originalProductName = cleanText(query.productName || '');
+  let productName = expandPhotoQuery(originalProductName);
 
   const rejectedPlaceholders = [];
   const rejectedQuality = new Set();
@@ -760,7 +761,7 @@ export async function searchProductImage(query, options = {}) {
       conflicts.add(`${source}: ${matchedTitle} — ${variantConflict || 'medida ou embalagem divergente'}`);
       return null;
     }
-    const priority = !expected ? 2 : conflictsWithSku(expected, reference) ? 0
+    const priority = evidence.exact ? 3 : !expected ? 2 : conflictsWithSku(expected, reference) ? 0
       : matchesSkuName(expected, reference) ? 2 : 1;
     if (priority === 2 && grounding && !capturedGrounding) capturedGrounding = grounding;
     let localFallback = null;
@@ -818,7 +819,7 @@ export async function searchProductImage(query, options = {}) {
           continue;
         }
         if (isHighRes(hit)) {
-          if (priority === 2) return hit;
+          if (priority >= 2) return hit;
           considerFallback(hit);
           return null;
         }
@@ -850,7 +851,7 @@ export async function searchProductImage(query, options = {}) {
       capturedGrounding = openFacts.grounding;
     }
     if (openFacts.discoveredName && !productName) {
-      productName = openFacts.discoveredName;
+      productName = expandPhotoQuery(openFacts.discoveredName);
     }
     for (const data of strict ? openFacts.photoResults : [openFacts]) {
       if (!data.candidates.length) continue;
@@ -866,28 +867,27 @@ export async function searchProductImage(query, options = {}) {
         if (hit) return hit;
       }
     }
-    if (!strict && bestFallback) return bestFallback;
+    // A evidência de GTIN exato prevalece sobre uma foto apenas inferida pelo nome.
+    if (!strict && bestFallback?.priority === 3) return bestFallback;
     // 4. Bluesoft Cosmos CDN via wsrv.nl (strictly filtered by isPlaceholderImage; if low-res, saved as fallback while checking better sources)
     const cosmosUrl = buildCorsImageUrl(`https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(ean)}`);
     const cosmosHit = await tryCandidates([cosmosUrl], 'Bluesoft Cosmos', '', capturedGrounding);
     if (cosmosHit) return cosmosHit;
   }
 
-  if (!strict && bestFallback) return bestFallback;
-
-  // 5. Cobasi text search by product name (fallback when EAN wasn't indexed, placeholder, or low resolution)
+  // 5. Cobasi text search by product name quando o GTIN não deu foto vinculada.
   if (productName) {
     const compact = productName.match(/^(Guabi Natural) (.+?)(?: (\d+(?:[.,]\d+)? (?:kg|g|ml|l)))?$/i);
     const terms = new Set([productName]);
     if (strict && compact?.[3]) terms.add(`${compact[1]} ${compact[3]}`);
+    if (originalProductName !== productName && !strict) terms.add(originalProductName);
     for (const term of terms) {
-      const matches = await searchCobasiByText(term, fetchImpl, ean, query.expectedSku || productName, strict);
+      const matches = await searchCobasiByText(term, fetchImpl, ean, expandPhotoQuery(query.expectedSku || productName), strict);
       for (const byText of strict ? matches : [matches]) {
         if (!byText?.candidates?.length) continue;
         const hit = await tryCandidates(byText.candidates, byText.source, byText.title, byText.grounding, byText);
         if (hit) return hit;
       }
-      if (strict && bestFallback) break;
     }
   }
 

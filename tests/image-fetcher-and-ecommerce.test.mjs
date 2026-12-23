@@ -295,6 +295,64 @@ test('searchProductImage picks front image from Cobasi and falls back cleanly wh
   assert.equal(result.fileName, '130568-9.webp');
 });
 
+test('busca por nome expande abreviação ERP antes de consultar o catálogo', async () => {
+  const requested = [];
+  const fetchImpl = async url => {
+    if (url.includes('/search/')) {
+      requested.push(decodeURIComponent(url.split('/search/')[1]));
+      return Response.json([{ productName: 'Guabi Natural', brand: 'Guabi', items: [{
+        ean: '', nameComplete: 'Guabi Natural Cães Adultos Médios Frango e Arroz Integral 15 kg',
+        images: [{ imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/123/frente.jpg' }],
+      }] }]);
+    }
+    if (url.endsWith('/frente.jpg')) return new Response(new Blob([new Uint8Array(2500)], { type: 'image/jpeg' }));
+    return new Response(null, { status: 404 });
+  };
+  const result = await searchProductImage({ productName: 'GN CAO AD ME FRA&AR INTE SC15KG' }, { fetchImpl, skipPixelCheck: true });
+  assert.equal(result.found, true);
+  assert.equal(requested[0], 'Guabi Natural Cães Adultos Médios Frango e Arroz Integral 15 kg');
+});
+
+test('candidata por nome não interrompe a segunda consulta que confirma GTIN e variante', async () => {
+  const ean = '7896048914958';
+  const expectedSku = 'Guabi Natural Cães Adultos Médios Frango e Arroz Integral 15 kg';
+  const requested = [];
+  const fetchImpl = async url => {
+    if (url.includes('/search/')) {
+      const term = decodeURIComponent(url.split('/search/')[1]);
+      requested.push(term);
+      const exact = term === 'Guabi Natural 15 kg';
+      return Response.json([{ productName: 'Guabi Natural', brand: 'Guabi', items: [{
+        ean: exact ? ean : '', nameComplete: expectedSku,
+        images: [{ imageUrl: `https://cobasi.vteximg.com.br/arquivos/ids/${exact ? '222' : '111'}/frente.jpg` }],
+      }] }]);
+    }
+    if (url.endsWith('/frente.jpg')) return new Response(new Blob([new Uint8Array(2500)], { type: 'image/jpeg' }));
+    return new Response(null, { status: 404 });
+  };
+  const result = await searchProductImage({ ean, productName: expectedSku, expectedSku }, { fetchImpl, skipPixelCheck: true, verifySku: true, enableSecondaryVtex: false });
+  assert.equal(requested.length, 2);
+  assert.equal(result.confirmed, true);
+  assert.match(result.originalUrl, /\/222\/frente\.jpg/);
+});
+
+test('foto vinculada ao GTIN prevalece sobre busca por nome', async () => {
+  const ean = '7896048914958';
+  let nameQueries = 0;
+  const fetchImpl = async url => {
+    if (url.includes('/search/')) nameQueries++;
+    if (url.includes('alternateIds_Ean:')) return Response.json([{ productName: 'Guabi Natural', items: [{
+      ean, nameComplete: 'Guabi Natural Cães Adultos Médios Frango e Arroz Integral 15 kg',
+      images: [{ imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/333/frente.jpg' }],
+    }] }]);
+    if (url.endsWith('/frente.jpg')) return new Response(new Blob([new Uint8Array(2500)], { type: 'image/jpeg' }));
+    return new Response(null, { status: 404 });
+  };
+  const result = await searchProductImage({ ean, productName: 'Guabi Natural 15 kg' }, { fetchImpl, skipPixelCheck: true });
+  assert.equal(result.source, 'Cobasi (EAN)');
+  assert.equal(nameQueries, 0);
+});
+
 test('enhanceEcommerceImage cleans near-white border to pure #ffffff, sharpens edges and preserves interior white', () => {
   const w = 40;
   const h = 40;
