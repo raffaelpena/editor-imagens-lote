@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { retailSearchTerm, retailProductLinks, parseTonicaoProduct, parsePetzProduct, parsePetloveResults } from '../src/core/retail-sources.js';
 import { searchProductImage } from '../src/core/image-fetcher.js';
+import { CATALOG_STORES } from '../src/core/sku.js';
+
+test('American Pet correto entra na consulta VTEX por GTIN', () => {
+  assert.ok(CATALOG_STORES.some(store => store.base === 'https://www.americanpet.com.br' && /American Pet/.test(store.name)));
+  assert.ok(!CATALOG_STORES.some(store => store.base === 'https://www.americanpets.com.br'));
+});
 
 test('Tonicao vincula a foto ao SKU do produto e ao código no arquivo', () => {
   const gtin = '7896048917935';

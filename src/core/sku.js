@@ -1,5 +1,6 @@
 // Catálogos VTEX também autorizados pela Edge Function.
 export const CATALOG_STORES = Object.freeze([
+  { name: 'American Pet (EAN)', base: 'https://www.americanpet.com.br' },
   { name: 'Savegnago (EAN)', base: 'https://www.savegnago.com.br' },
   { name: 'Bistek (EAN)', base: 'https://www.bistek.com.br' },
   { name: 'Prezunic (EAN)', base: 'https://www.prezunic.com.br' },
