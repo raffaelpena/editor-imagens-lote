@@ -208,6 +208,49 @@ Deno.serve(async (request) => {
 
   const action = body.action;
 
+  if (action === 'analyze-photo' || action === 'improve-photo') {
+    const imageBase64 = body.imageBase64;
+    const mimeType = body.mimeType;
+    if (typeof imageBase64 !== 'string' || imageBase64.length < 100 || imageBase64.length > 5_400_000 ||
+        !/^[A-Za-z0-9+/=]+$/.test(imageBase64) || !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+      return jsonResp(request, 400, { error: 'Envie uma imagem válida de até 4 MB.' });
+    }
+    const apiKey = Deno.env.get('GEMINI_API_KEY');
+    if (!apiKey) return jsonResp(request, 503, { error: 'GEMINI_API_KEY não configurada no Supabase.' });
+    const improve = action === 'improve-photo';
+    const model = improve ? (Deno.env.get('GEMINI_IMAGE_MODEL') || 'gemini-2.5-flash-image')
+      : (Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash');
+    const prompt = improve
+      ? 'Melhore somente a qualidade técnica desta foto de produto: nitidez moderada, redução de ruído e fundo branco limpo. Preserve rigorosamente produto, formato da embalagem, cores, logotipo, texto, números, sabor, peso e variante. Não adicione nem remova objetos, texto ou selos. Se algum detalhe estiver ilegível, não o invente. Gere uma única imagem.'
+      : 'Avalie esta foto de produto para catálogo. Responda APENAS JSON com as chaves quality ("boa", "conferir" ou "ruim"), issues (array de até 3 frases curtas em português brasileiro), readableLabel (boolean), recommendation (frase curta). Verifique nitidez, legibilidade do rótulo, cortes da embalagem, fundo e se a foto parece mostrar a unidade. Não afirme GTIN, sabor, peso ou variante se não forem legíveis. Não invente detalhes.';
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: imageBase64 } }] }],
+          generationConfig: improve ? { responseModalities: ['TEXT', 'IMAGE'] } : { responseMimeType: 'application/json', temperature: 0.1 } }),
+        signal: AbortSignal.timeout(improve ? 80000 : 40000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) return jsonResp(request, response.status === 429 ? 429 : 502, {
+        error: response.status === 429 ? 'Limite do Gemini atingido. Tente mais tarde.' : 'Gemini indisponível para esta ação.',
+      });
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      if (improve) {
+        const image = parts.map((part: any) => part.inlineData || part.inline_data).find((part: any) => part?.data && /^image\/(png|jpeg|webp)$/.test(part.mimeType || part.mime_type || ''));
+        if (!image || image.data.length > 12_000_000) return jsonResp(request, 502, { error: 'O Gemini não retornou uma imagem utilizável.' });
+        return jsonResp(request, 200, { imageBase64: image.data, mimeType: image.mimeType || image.mime_type, model });
+      }
+      const text = parts.map((part: any) => part.text || '').join('');
+      const parsed = JSON.parse(text);
+      const quality = ['boa', 'conferir', 'ruim'].includes(parsed.quality) ? parsed.quality : 'conferir';
+      const issues = Array.isArray(parsed.issues) ? parsed.issues.slice(0, 3).map((x: unknown) => String(x).slice(0, 160)) : [];
+      return jsonResp(request, 200, { quality, issues, readableLabel: parsed.readableLabel === true,
+        recommendation: String(parsed.recommendation || '').slice(0, 200), model });
+    } catch {
+      return jsonResp(request, 502, { error: 'Falha ao analisar a foto com Gemini.' });
+    }
+  }
+
   if (action === 'search-web') {
     const gtin = typeof body.gtin === 'string' && /^\d{8,14}$/.test(body.gtin) ? body.gtin : '';
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 180) : '';

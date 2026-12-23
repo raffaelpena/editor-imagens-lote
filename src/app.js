@@ -1,5 +1,6 @@
 import { setupAccount } from './cloud/account.js';
 import { removePhotoBackground, makeWhiteBackground } from './core/background-removal.js';
+import { requestGeminiPhoto } from './core/gemini-photo.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
 import { findOfficialPhotoForItem } from './ficha/service.js';
@@ -1355,6 +1356,7 @@ function renderImages() {
         <div class="meta-row">
           ${statusBadge}
           ${img.backgroundReview ? '<span class="badge badge-amber" title="Confira bordas, rótulo e variante após a remoção do fundo">Conferir recorte IA</span>' : ''}
+          ${img.aiReview ? '<span class="badge badge-amber" title="Confira texto, cores, peso e variante da imagem gerada">Conferir imagem Gemini</span>' : ''}
           ${lowRes ? `<span class="badge badge-amber" title="${escapeHtml(photoQualityNotice(img.width, img.height, dims.drawW, dims.drawH))}">Conferir qualidade</span>` : ''}
           ${match.candidates?.length > 1 ? `<select class="catalog-picker" aria-label="Escolher produto">
             <option value="">Escolher produto</option>
@@ -1513,7 +1515,7 @@ const currentPhoto = () => state.images.find(img => img.id === state.previewItem
 function clearPhotoDraft() {
   if (photoDraft?.url) URL.revokeObjectURL(photoDraft.url);
   photoDraft = null;
-  for (const id of ['photoCropStage', 'photoCropControls', 'photoReplacementPreview', 'photoSearchForm', 'btnPhotoUseCandidate']) {
+  for (const id of ['photoCropStage', 'photoCropControls', 'photoReplacementPreview', 'photoSearchForm', 'btnPhotoUseCandidate', 'btnPhotoUseAi', 'btnPhotoCancelAi']) {
     photoButton(id).classList.add('hidden');
   }
   el.previewCanvas.classList.remove('hidden');
@@ -1610,7 +1612,62 @@ photoButton('btnPhotoRestoreOriginal').addEventListener('click', async () => {
   const img = currentPhoto();
   if (!img?.backgroundOriginal) return;
   const original = img.backgroundOriginal;
-  await replacePreviewPhoto(img, original.file, { source: original.source, originalPhotoUrl: original.originalPhotoUrl, backgroundOriginal: undefined, backgroundReview: false });
+  await replacePreviewPhoto(img, original.file, { source: original.source, originalPhotoUrl: original.originalPhotoUrl, backgroundOriginal: undefined, backgroundReview: false, aiReview: false });
+});
+
+photoButton('btnPhotoAnalyzeGemini').addEventListener('click', async () => {
+  const img = currentPhoto();
+  if (!img) return;
+  const button = photoButton('btnPhotoAnalyzeGemini');
+  const status = photoButton('photoEditStatus');
+  button.disabled = true;
+  status.textContent = 'Avaliando foto com Gemini…';
+  try {
+    const result = await requestGeminiPhoto(img.file, 'analyze-photo', account?.getAccessToken?.());
+    if (currentPhoto() !== img) return;
+    status.textContent = `Gemini: ${result.quality || 'conferir'} · ${(result.issues || []).join('; ') || result.recommendation || 'Confira o rótulo.'}`;
+  } catch (error) {
+    if (currentPhoto() === img) status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+photoButton('btnPhotoImproveGemini').addEventListener('click', async () => {
+  const img = currentPhoto();
+  if (!img) return;
+  clearPhotoDraft();
+  const draft = { img, mode: 'gemini' };
+  photoDraft = draft;
+  const button = photoButton('btnPhotoImproveGemini');
+  const status = photoButton('photoEditStatus');
+  button.disabled = true;
+  status.textContent = 'Gemini está preparando uma versão melhorada…';
+  try {
+    const file = await requestGeminiPhoto(img.file, 'improve-photo', account?.getAccessToken?.());
+    if (photoDraft !== draft || currentPhoto() !== img) return;
+    draft.file = file;
+    draft.url = URL.createObjectURL(file);
+    const preview = photoButton('photoReplacementPreview');
+    preview.src = draft.url;
+    preview.classList.remove('hidden');
+    el.previewCanvas.classList.add('hidden');
+    el.btnModalDownload.disabled = true;
+    photoButton('btnPhotoUseAi').classList.remove('hidden');
+    photoButton('btnPhotoCancelAi').classList.remove('hidden');
+    status.textContent = 'Versão do Gemini para conferir: verifique texto, cor, peso e variante antes de usar.';
+  } catch (error) {
+    if (photoDraft === draft) status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+photoButton('btnPhotoCancelAi').addEventListener('click', clearPhotoDraft);
+photoButton('btnPhotoUseAi').addEventListener('click', async () => {
+  const draft = photoDraft;
+  if (draft?.mode !== 'gemini' || !draft.file) return;
+  const original = draft.img.backgroundOriginal || { file: draft.img.file, source: draft.img.source, originalPhotoUrl: draft.img.originalPhotoUrl };
+  await replacePreviewPhoto(draft.img, draft.file, { backgroundOriginal: original, aiReview: true, source: draft.img.source });
 });
 
 photoButton('btnBatchRemoveBackground').addEventListener('click', async () => {

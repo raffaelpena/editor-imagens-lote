@@ -1346,6 +1346,9 @@ input[type="color"] {
 }
 .original-compare.hidden { display: none; }
 .original-compare img { max-width: 100%; max-height: 48vh; object-fit: contain; }
+.photo-ai-tools summary { cursor: pointer; list-style: none; }
+.photo-ai-tools summary::-webkit-details-marker { display: none; }
+.photo-ai-buttons { display: flex; gap: 6px; margin-top: 6px; }
 @media (max-width: 620px) {
   .modal-body.comparing { flex-direction: column; align-items: center; }
   .modal-body.comparing canvas, .original-compare { max-width: 100%; max-height: 34vh; }

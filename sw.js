@@ -1,7 +1,7 @@
 // Incrementar a versão sempre que um arquivo do editor mudar.
 const scope = self.registration.scope;
 const prefix = 'editor-imagens-lote:' + scope + ':';
-const cacheName = prefix + 'v50';
+const cacheName = prefix + 'v52';
 const shell = [
   'index.html', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png',
   'src/styles.css', 'src/app.js', 'src/storage/idb.js',
@@ -9,7 +9,7 @@ const shell = [
   'src/ficha/categories.js', 'src/ficha/wms-rules.js', 'src/ficha/ssrf-guard.js', 'src/ficha/model.js', 'src/ficha/storage.js', 'src/ficha/service.js', 'src/ficha/ui.js',
   'src/cloud/sync-model.js', 'src/cloud/sync-transport.js', 'src/cloud/sync-queue.js', 'src/cloud/sync-records.js', 'src/cloud/sync-executor.js',
   'src/cloud/media.js', 'src/cloud/media-queue.js', 'src/cloud/config.js', 'src/cloud/auth.js', 'src/cloud/account.js',
-  'src/core/sku.js', 'src/core/rules.js', 'src/core/image-processor.js', 'src/core/image-fetcher.js', 'src/core/background-removal.js', 'src/core/projects.js',
+  'src/core/sku.js', 'src/core/rules.js', 'src/core/image-processor.js', 'src/core/image-fetcher.js', 'src/core/background-removal.js', 'src/core/gemini-photo.js', 'src/core/projects.js',
   'src/core/zip-builder.js', 'src/core/csv-exporter.js',
 ].map(path => new URL(path, scope).href);
 
