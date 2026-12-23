@@ -19,6 +19,18 @@ export function isLowResolution(width, height, threshold = LOW_RES_THRESHOLD) {
   return Math.max(w, h) < threshold;
 }
 
+export function photoQualityNotice(width, height, outputWidth = 0, outputHeight = 0) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return 'Resolução da foto não verificada';
+  if (Math.max(w, h) < LOW_RES_THRESHOLD || Math.min(w, h) < 300) {
+    return `Foto pequena (${w}×${h}px); a ampliação pode perder nitidez`;
+  }
+  const scale = Math.max((Number(outputWidth) || 0) / w, (Number(outputHeight) || 0) / h);
+  if (scale > 1.5) return `Ampliação ${scale.toFixed(1)}×; confira nitidez e texto do rótulo`;
+  return '';
+}
+
 const EAN_RE = /^\d{8,14}$/;
 
 const PLACEHOLDER_URL_RE =

@@ -27,6 +27,7 @@ import {
   searchProductImage,
   fetchAndValidateImage,
   isLowResolution,
+  photoQualityNotice,
 } from './core/image-fetcher.js';
 import { buildZipBlob, deduplicateName } from './core/zip-builder.js';
 import { buildCsvReport, formatBytes, escapeHtml } from './core/csv-exporter.js';
@@ -930,6 +931,7 @@ async function addFiles(fileList, linkedProductId = null, photoInfo = {}) {
   }
 
   let added = 0;
+  let qualityWarnings = 0;
   for (const file of files) {
     const url = URL.createObjectURL(file);
     try {
@@ -946,6 +948,7 @@ async function addFiles(fileList, linkedProductId = null, photoInfo = {}) {
         linkedProductId,
         ...photoInfo,
       });
+      if (photoQualityNotice(imgEl.naturalWidth, imgEl.naturalHeight)) qualityWarnings++;
       added++;
     } catch {
       URL.revokeObjectURL(url);
@@ -955,7 +958,7 @@ async function addFiles(fileList, linkedProductId = null, photoInfo = {}) {
   displayIssues(importIssues, ignored);
 
   if (added > 0) {
-    showToast(`${added} ${added === 1 ? 'imagem adicionada' : 'imagens adicionadas'}!`, 'success');
+    showToast(`${added} ${added === 1 ? 'imagem adicionada' : 'imagens adicionadas'}${qualityWarnings ? `; ${qualityWarnings} foto(s) pequena(s) para conferir` : ''}.`, qualityWarnings ? 'warning' : 'success');
     renderImages();
   }
 }
@@ -1148,6 +1151,10 @@ el.presetContainer.addEventListener('click', (e) => {
   if (mode === 'percent') {
     el.targetPercent.value = chip.dataset.scale;
     el.percentValue.textContent = `${chip.dataset.scale}%`;
+    if (Number(chip.dataset.scale) >= 200) {
+      el.optAdaptiveEnhance.checked = true;
+      el.optEnhanceQuality.checked = true;
+    }
   } else {
     el.targetWidth.value = chip.dataset.w;
     el.targetHeight.value = chip.dataset.h;
@@ -1213,7 +1220,7 @@ function renderImages() {
     const match = computeMatch(img);
     const dims = computeTargetDimensions(img.width, img.height, cfg);
     const skipped = !includedInExport(match);
-    const lowRes = isLowResolution(img.width, img.height);
+    const lowRes = Boolean(photoQualityNotice(img.width, img.height, dims.drawW, dims.drawH));
     if (match.matched) matchedCount++;
     else unmatchedCount++;
     if (lowRes) lowResCount++;
@@ -1348,7 +1355,7 @@ function renderImages() {
         <div class="meta-row">
           ${statusBadge}
           ${img.backgroundReview ? '<span class="badge badge-amber" title="Confira bordas, rótulo e variante após a remoção do fundo">Conferir recorte IA</span>' : ''}
-          ${lowRes ? '<span class="badge badge-amber" title="Imagem original abaixo de 600px — recomenda-se revisar">Baixa resolução</span>' : ''}
+          ${lowRes ? `<span class="badge badge-amber" title="${escapeHtml(photoQualityNotice(img.width, img.height, dims.drawW, dims.drawH))}">Conferir qualidade</span>` : ''}
           ${match.candidates?.length > 1 ? `<select class="catalog-picker" aria-label="Escolher produto">
             <option value="">Escolher produto</option>
             ${match.candidates.map(p => `<option value="${p.id}" ${p.id === img.productId ? 'selected' : ''}>${escapeHtml(p.name + ' · ' + p.supplier + ' · ' + p.gtin)}</option>`).join('')}
@@ -1431,7 +1438,31 @@ function photoExportConfig(img, match, cfg) {
 }
 
 let previewRender = 0;
+let compareOriginalUrl = null;
+function resetComparison() {
+  document.querySelector('#previewModal .modal-body').classList.remove('comparing');
+  document.getElementById('originalCompare').classList.add('hidden');
+  const button = document.getElementById('btnComparePreview');
+  button.setAttribute('aria-pressed', 'false');
+  button.textContent = 'Comparar original';
+  if (compareOriginalUrl) URL.revokeObjectURL(compareOriginalUrl);
+  compareOriginalUrl = null;
+}
+document.getElementById('btnComparePreview').addEventListener('click', () => {
+  const img = currentPhoto();
+  if (!img) return;
+  const button = document.getElementById('btnComparePreview');
+  const showing = button.getAttribute('aria-pressed') === 'true';
+  if (showing) return resetComparison();
+  compareOriginalUrl = img.backgroundOriginal ? URL.createObjectURL(img.backgroundOriginal.file) : null;
+  document.getElementById('originalCompareImage').src = compareOriginalUrl || img.url;
+  document.getElementById('originalCompare').classList.remove('hidden');
+  document.querySelector('#previewModal .modal-body').classList.add('comparing');
+  button.setAttribute('aria-pressed', 'true');
+  button.textContent = 'Ocultar comparação';
+});
 async function openPreviewModal(img) {
+  resetComparison();
   clearPhotoDraft();
   const revision = ++previewRender;
   state.previewItemId = img.id;
@@ -1467,7 +1498,9 @@ async function openPreviewModal(img) {
     if (img.photoEdit?.crop) notes.push('recorte aplicado');
     if (img.source) notes.push(`fonte: ${img.source}`);
     const extra = notes.length ? `  •  ${notes.join(', ')}` : '';
-    el.modalMeta.textContent = `Original: ${img.width}×${img.height}px  •  Saída: ${dims.outW}×${dims.outH}px (${mime.replace('image/', '').toUpperCase()})${extra}`;
+    const warning = photoQualityNotice(img.width, img.height, dims.drawW, dims.drawH);
+    const qualityNote = warning ? `  •  ${warning}` : '';
+    el.modalMeta.textContent = `Original: ${img.width}×${img.height}px  •  Saída: ${dims.outW}×${dims.outH}px (${mime.replace('image/', '').toUpperCase()})${extra}${qualityNote}`;
   } catch {
     if (revision === previewRender) el.modalMeta.textContent = 'Erro ao renderizar prévia.';
   }
@@ -1686,7 +1719,8 @@ photoButton('photoSearchForm').addEventListener('submit', async event => {
     el.previewCanvas.classList.add('hidden');
     el.btnModalDownload.disabled = true;
     photoButton('btnPhotoUseCandidate').classList.remove('hidden');
-    status.textContent = [result.photoCompatLabel, result.photoSource, result.photoTitle].filter(Boolean).join(' · ');
+    status.textContent = [result.photoCompatLabel, result.photoSource, result.photoTitle,
+      photoQualityNotice(result.photoWidth, result.photoHeight)].filter(Boolean).join(' · ');
   } catch {
     if (draft === photoDraft) status.textContent = 'Falha na busca. Você ainda pode trocar o arquivo.';
   } finally {
@@ -1883,7 +1917,7 @@ async function startBatchFetch() {
           candidates: res.candidates,
           candidateIndex: res.candidateIndex ?? 0,
         });
-        if (isLowResolution(w, h)) lowResFoundCount++;
+        if (photoQualityNotice(w, h)) lowResFoundCount++;
         foundCount++;
         renderImages();
       } else {
@@ -1897,7 +1931,7 @@ async function startBatchFetch() {
 
     el.fetchResultSummary.innerHTML = `
       <span class="badge badge-green">${foundCount} encontrada(s)</span>
-      ${lowResFoundCount > 0 ? `<span class="badge badge-amber">${lowResFoundCount} em baixa resolução</span>` : ''}
+      ${lowResFoundCount > 0 ? `<span class="badge badge-amber">${lowResFoundCount} foto(s) para conferir qualidade</span>` : ''}
       ${placeholderRejectedCount > 0 ? `<span class="badge badge-blue">${placeholderRejectedCount} placeholder(s) ignorado(s)</span>` : ''}
       ${notFound.length > 0 ? `<span class="badge badge-amber">${notFound.length} não encontrada(s)</span>` : ''}
       ${cancelFetchRequested ? `<span class="badge badge-gray">Busca interrompida</span>` : ''}
@@ -1954,6 +1988,7 @@ el.btnStartFetch.addEventListener('click', startBatchFetch);
 
 function closePreviewModal() {
   ++previewRender;
+  resetComparison();
   clearPhotoDraft();
   el.previewModal.classList.remove('open');
   state.previewItemId = null;

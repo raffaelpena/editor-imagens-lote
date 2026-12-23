@@ -13,6 +13,7 @@ import {
   isPlaceholderImage,
   isPlaceholderUrl,
   isLowResolution,
+  photoQualityNotice,
   searchProductImage,
 } from '../src/core/image-fetcher.js';
 
@@ -55,6 +56,13 @@ test('qualidade distingue áreas suaves de bordas nítidas', () => {
 test('ampliação 4× mantém proporção e respeita 400%', () => {
   const dims = computeTargetDimensions(300, 200, { enabled: true, mode: 'percent', percent: 400 });
   assert.deepEqual([dims.outW, dims.outH], [1200, 800]);
+});
+
+test('aviso de qualidade cobre foto pequena, ampliação excessiva e resolução desconhecida', () => {
+  assert.match(photoQualityNotice(320, 320), /Foto pequena/);
+  assert.match(photoQualityNotice(900, 900, 2000, 2000), /Ampliação/);
+  assert.match(photoQualityNotice(0, 0), /não verificada/);
+  assert.equal(photoQualityNotice(1000, 1000, 1000, 1000), '');
 });
 
 test('Example 1: detectContentBounds trims excess white margins and drops tiny disconnected hanger hook', () => {

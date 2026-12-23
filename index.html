@@ -571,9 +571,11 @@
     <div class="modal">
       <div class="modal-header">
         <strong id="modalTitle" style="font-family: var(--font-mono); font-size:0.9rem;">Prévia</strong>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnComparePreview" aria-pressed="false">Comparar original</button>
         <button type="button" class="btn btn-ghost btn-sm" id="btnCloseModal">&#10005; Fechar</button>
       </div>
       <div class="modal-body">
+        <div id="originalCompare" class="original-compare hidden"><span>Original</span><img id="originalCompareImage" alt="Foto original sem ajustes" /></div>
         <canvas id="previewCanvas"></canvas>
         <div id="photoCropStage" class="photo-crop-stage hidden">
           <img id="photoCropImage" alt="Imagem original para recortar" draggable="false" />

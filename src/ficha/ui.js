@@ -2,7 +2,7 @@
 // Plugado em src/app.js via injeção de dependências (mesmo padrão de setupCatalog e setupAccount).
 
 import { escapeHtml } from '../core/csv-exporter.js';
-import { fetchAndValidateImage } from '../core/image-fetcher.js';
+import { fetchAndValidateImage, photoQualityNotice } from '../core/image-fetcher.js';
 import { PET_CATEGORIES } from './categories.js';
 import { classifyWmsRule } from './wms-rules.js';
 import {
@@ -49,6 +49,18 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
   // Blobs/Files da sessão (NUNCA salvos no IndexedDB EditorImagensFicha)
   const sessionPhotos = new Map(); // itemId -> { file, objectUrl }
+
+  async function setPhotoDimensions(item, file) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      item.photoWidth = bitmap.width;
+      item.photoHeight = bitmap.height;
+      bitmap.close();
+    } catch {
+      item.photoWidth = 0;
+      item.photoHeight = 0;
+    }
+  }
 
   function setSessionPhoto(itemId, file) {
     const prev = sessionPhotos.get(itemId);
@@ -334,6 +346,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
               ${item.photoSource ? `<small>${escapeHtml(item.photoSource)}</small>` : ''}
               ${['check', 'mismatch'].includes(item.photoStatus) && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
               ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px</small>` : ''}
+              ${thumbSrc && photoQualityNotice(item.photoWidth, item.photoHeight)
+                ? `<small class="badge badge-amber">${escapeHtml(photoQualityNotice(item.photoWidth, item.photoHeight))}</small>` : ''}
               ${item.photoCompatDetails?.length ? `<small class="ficha-compat-detail">${escapeHtml(item.photoCompatDetails.join(' | '))}</small>` : ''}
             </div>
 
@@ -1009,6 +1023,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoUrl = '';
       item.photoCompatLabel = res.photoCompatLabel;
       item.photoCompatDetails = [];
+      await setPhotoDimensions(item, res.file);
       setSessionPhoto(item.id, res.file);
       await saveItem(item);
       render();
@@ -1060,6 +1075,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoUrl = '';
     item.photoCompatLabel = res.photoCompatLabel;
     item.photoCompatDetails = [];
+    await setPhotoDimensions(item, res.file);
     setSessionPhoto(item.id, res.file);
     await saveItem(item);
     render();
@@ -1090,6 +1106,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoUrl = '';
     item.photoCompatLabel = 'Foto colada (Ctrl+V)';
     item.photoCompatDetails = [];
+    await setPhotoDimensions(item, res.file);
     setSessionPhoto(item.id, res.file);
     await saveItem(item);
     render();
