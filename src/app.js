@@ -1,6 +1,8 @@
 import { setupAccount } from './cloud/account.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
+import { findOfficialPhotoForItem } from './ficha/service.js';
+import { validGtin } from './catalog/model.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
 import {
@@ -907,7 +909,7 @@ el.btnLoadSample.addEventListener('click', () => {
 // ============================================================
 // FILE UPLOAD HANDLING (SESSION-ONLY — NEVER AUTO-PERSISTED)
 // ============================================================
-async function addFiles(fileList, linkedProductId = null) {
+async function addFiles(fileList, linkedProductId = null, photoInfo = {}) {
   const ignored = [];
   const files = Array.from(fileList).filter((f) => {
     if (f.type && f.type.startsWith('image/')) return true;
@@ -937,6 +939,7 @@ async function addFiles(fileList, linkedProductId = null) {
         height: imgEl.naturalHeight,
         customName: null,
         linkedProductId,
+        ...photoInfo,
       });
       added++;
     } catch {
@@ -1412,10 +1415,20 @@ el.imageList.addEventListener('change', (e) => {
 // ============================================================
 // PREVIEW MODAL & GLOBAL ESCAPE HANDLER
 // ============================================================
+function photoExportConfig(img, match, cfg) {
+  if (!img.photoReplaced || cfg.format !== 'original') return cfg;
+  const extension = match.outputName.split('.').pop().toLowerCase();
+  const format = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[extension];
+  return format && format !== img.file.type ? { ...cfg, format } : cfg;
+}
+
+let previewRender = 0;
 async function openPreviewModal(img) {
+  clearPhotoDraft();
+  const revision = ++previewRender;
   state.previewItemId = img.id;
-  const cfg = getResizeConfig();
   const match = computeMatch(img);
+  const cfg = photoExportConfig(img, match, getResizeConfig());
   el.modalTitle.textContent = `${img.name}  →  ${match.outputName}`;
   el.previewModal.classList.add('open');
 
@@ -1428,17 +1441,220 @@ async function openPreviewModal(img) {
   }
 
   try {
-    const { dims, mime, crop } = await renderToCanvas(img, el.previewCanvas, cfg);
+    const canvas = document.createElement('canvas');
+    const { dims, mime, crop, darkRemoved } = await renderToCanvas(img, canvas, cfg);
+    if (revision !== previewRender) return;
+    el.previewCanvas.width = canvas.width;
+    el.previewCanvas.height = canvas.height;
+    el.previewCanvas.getContext('2d').drawImage(canvas, 0, 0);
+    photoButton('btnPhotoReset').classList.toggle('hidden', !img.photoEdit);
+    if (img.photoEdit?.removeDark && !darkRemoved) {
+      photoButton('photoEditStatus').textContent = 'Fundo irregular ou encostado na embalagem. Recorte ou busque outra foto.';
+    }
     const notes = [];
     if (crop?.bannerStripped) notes.push('faixa lateral removida');
     if (crop?.trimmed) notes.push('bordas ajustadas');
+    if (darkRemoved) notes.push('fundo escuro removido');
+    if (img.photoEdit?.crop) notes.push('recorte aplicado');
     if (img.source) notes.push(`fonte: ${img.source}`);
     const extra = notes.length ? `  •  ${notes.join(', ')}` : '';
     el.modalMeta.textContent = `Original: ${img.width}×${img.height}px  •  Saída: ${dims.outW}×${dims.outH}px (${mime.replace('image/', '').toUpperCase()})${extra}`;
   } catch {
-    el.modalMeta.textContent = 'Erro ao renderizar prévia.';
+    if (revision === previewRender) el.modalMeta.textContent = 'Erro ao renderizar prévia.';
   }
 }
+
+const photoButton = id => document.getElementById(id);
+let photoDraft;
+const currentPhoto = () => state.images.find(img => img.id === state.previewItemId);
+
+function clearPhotoDraft() {
+  if (photoDraft?.url) URL.revokeObjectURL(photoDraft.url);
+  photoDraft = null;
+  for (const id of ['photoCropStage', 'photoCropControls', 'photoReplacementPreview', 'photoSearchForm', 'btnPhotoUseCandidate']) {
+    photoButton(id).classList.add('hidden');
+  }
+  el.previewCanvas.classList.remove('hidden');
+  el.btnModalDownload.disabled = false;
+  photoButton('btnPhotoFind').disabled = false;
+  photoButton('photoEditStatus').textContent = '';
+}
+
+photoButton('btnPhotoCrop').addEventListener('click', () => {
+  const img = currentPhoto();
+  if (!img) return;
+  clearPhotoDraft();
+  photoDraft = { img, mode: 'crop' };
+  photoButton('photoCropImage').src = img.url;
+  photoButton('photoCropSelection').hidden = true;
+  photoButton('btnPhotoApplyCrop').disabled = true;
+  photoButton('photoCropStage').classList.remove('hidden');
+  photoButton('photoCropControls').classList.remove('hidden');
+  el.previewCanvas.classList.add('hidden');
+  el.btnModalDownload.disabled = true;
+});
+
+const cropStage = photoButton('photoCropStage');
+function cropPoint(event) {
+  const rect = photoButton('photoCropImage').getBoundingClientRect();
+  const clamp = value => Math.max(0, Math.min(1, value));
+  return { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) };
+}
+cropStage.addEventListener('pointerdown', event => {
+  if (photoDraft?.mode !== 'crop' || !event.isPrimary || event.button !== 0) return;
+  photoDraft.start = cropPoint(event);
+  photoDraft.pointerId = event.pointerId;
+  cropStage.setPointerCapture(event.pointerId);
+});
+function updateCrop(event) {
+  if (photoDraft?.mode !== 'crop' || photoDraft.pointerId !== event.pointerId) return;
+  const end = cropPoint(event);
+  const start = photoDraft.start;
+  const rect = {
+    x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+    width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y),
+  };
+  photoDraft.crop = rect;
+  const box = photoButton('photoCropSelection');
+  box.hidden = false;
+  Object.assign(box.style, { left: rect.x * 100 + '%', top: rect.y * 100 + '%',
+    width: rect.width * 100 + '%', height: rect.height * 100 + '%' });
+  photoButton('btnPhotoApplyCrop').disabled = rect.width < 0.03 || rect.height < 0.03;
+}
+cropStage.addEventListener('pointermove', updateCrop);
+cropStage.addEventListener('pointerup', event => {
+  updateCrop(event);
+  if (photoDraft?.pointerId === event.pointerId) delete photoDraft.pointerId;
+});
+cropStage.addEventListener('pointercancel', event => {
+  if (photoDraft?.pointerId === event.pointerId) delete photoDraft.pointerId;
+});
+photoButton('btnPhotoApplyCrop').addEventListener('click', () => {
+  if (photoDraft?.mode !== 'crop' || photoButton('btnPhotoApplyCrop').disabled) return;
+  const { img, crop } = photoDraft;
+  img.photoEdit = { ...img.photoEdit, crop };
+  openPreviewModal(img);
+});
+photoButton('btnPhotoCancelCrop').addEventListener('click', clearPhotoDraft);
+photoButton('btnPhotoDark').addEventListener('click', () => {
+  const img = currentPhoto();
+  if (!img) return;
+  img.photoEdit = { ...img.photoEdit, removeDark: true };
+  openPreviewModal(img);
+});
+photoButton('btnPhotoReset').addEventListener('click', () => {
+  const img = currentPhoto();
+  if (!img) return;
+  delete img.photoEdit;
+  openPreviewModal(img);
+});
+
+function photoSearchValue(img) {
+  const linked = img.productId || img.linkedProductId;
+  const product = catalog.listProducts().find(row => row.id === linked);
+  const match = computeMatch(img);
+  const gtin = img.photoGtin || product?.gtin ||
+    [img.name.replace(/\.[^.]+$/, ''), match.matchedRule?.from].find(value => validGtin(value || ''));
+  const title = img.photoProductName || product?.name;
+  return [gtin, title].filter(Boolean).join(' | ');
+}
+
+photoButton('btnPhotoSearch').addEventListener('click', () => {
+  const img = currentPhoto();
+  if (!img) return;
+  clearPhotoDraft();
+  photoDraft = { img, mode: 'search' };
+  const input = photoButton('photoSearchQuery');
+  input.value = photoSearchValue(img);
+  photoButton('photoSearchForm').classList.remove('hidden');
+  input.focus();
+});
+photoButton('btnPhotoCancelSearch').addEventListener('click', clearPhotoDraft);
+photoButton('photoSearchForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const draft = photoDraft;
+  if (draft?.mode !== 'search') return;
+  const query = parseSearchQueries(photoButton('photoSearchQuery').value)[0];
+  if (!query?.ean && !query?.productName) return;
+  const button = photoButton('btnPhotoFind');
+  const status = photoButton('photoEditStatus');
+  if (draft.url) URL.revokeObjectURL(draft.url);
+  draft.url = null;
+  draft.candidate = null;
+  photoButton('photoReplacementPreview').classList.add('hidden');
+  photoButton('btnPhotoUseCandidate').classList.add('hidden');
+  el.previewCanvas.classList.remove('hidden');
+  el.btnModalDownload.disabled = false;
+  button.disabled = true;
+  status.textContent = 'Consultando fontes…';
+  try {
+    const result = await findOfficialPhotoForItem({
+      gtin: query.ean, erpDescription: query.productName, codSig: draft.img.name.replace(/\.[^.]+$/, ''),
+    }, {
+      accessToken: account?.getAccessToken?.(),
+      requireStudioEdges: true,
+      excludePhotoUrl: draft.img.originalPhotoUrl,
+    });
+    if (draft !== photoDraft) return;
+    if (!result.file) {
+      status.textContent = result.photoStatus === 'lookup_failed'
+        ? 'A busca ficou incompleta. Você ainda pode trocar o arquivo.'
+        : 'Nenhuma outra foto com fundo adequado encontrada. Você ainda pode trocar o arquivo.';
+      return;
+    }
+    draft.candidate = result;
+    draft.query = query;
+    draft.url = URL.createObjectURL(result.file);
+    const preview = photoButton('photoReplacementPreview');
+    preview.src = draft.url;
+    preview.classList.remove('hidden');
+    el.previewCanvas.classList.add('hidden');
+    el.btnModalDownload.disabled = true;
+    photoButton('btnPhotoUseCandidate').classList.remove('hidden');
+    status.textContent = [result.photoCompatLabel, result.photoSource, result.photoTitle].filter(Boolean).join(' · ');
+  } catch {
+    if (draft === photoDraft) status.textContent = 'Falha na busca. Você ainda pode trocar o arquivo.';
+  } finally {
+    if (draft === photoDraft) button.disabled = false;
+  }
+});
+
+async function replacePreviewPhoto(img, file, info = {}) {
+  const revision = previewRender;
+  const sourceUrl = URL.createObjectURL(file);
+  try {
+    const decoded = await loadImageElement(sourceUrl);
+    if (currentPhoto() !== img || revision !== previewRender) {
+      URL.revokeObjectURL(sourceUrl);
+      return;
+    }
+    URL.revokeObjectURL(img.url);
+    Object.assign(img, { photoEdit: undefined, photoReplaced: true }, info, { file, url: sourceUrl, size: file.size, width: decoded.naturalWidth, height: decoded.naturalHeight });
+    img.candidates = [];
+    img.candidateIndex = 0;
+    renderImages();
+    await openPreviewModal(img);
+  } catch {
+    URL.revokeObjectURL(sourceUrl);
+    showToast('Não foi possível abrir a foto. A imagem atual foi mantida.', 'warning');
+  }
+}
+photoButton('btnPhotoUseCandidate').addEventListener('click', () => {
+  const draft = photoDraft;
+  if (!draft?.candidate) return;
+  const { candidate, query, img } = draft;
+  replacePreviewPhoto(img, candidate.file, {
+    originalPhotoUrl: candidate.photoUrl, source: candidate.photoSource,
+    photoEdit: candidate.photoDarkBackground ? { removeDark: true } : undefined,
+    photoGtin: query.ean || img.photoGtin, photoProductName: query.productName || candidate.photoTitle,
+  });
+});
+photoButton('photoReplacementFile').addEventListener('change', event => {
+  const img = currentPhoto();
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (img && file) replacePreviewPhoto(img, file, { originalPhotoUrl: '', source: 'Arquivo local' });
+});
 
 el.btnModalNextAngle.addEventListener('click', async () => {
   const img = state.images.find((i) => i.id === state.previewItemId);
@@ -1455,11 +1671,14 @@ el.btnModalNextAngle.addEventListener('click', async () => {
         const newFile = new File([res.blob], img.name, { type: res.blob.type || 'image/jpeg' });
         URL.revokeObjectURL(img.url);
         img.file = newFile;
+        img.photoReplaced = true;
         img.size = newFile.size;
         img.url = URL.createObjectURL(newFile);
         img.width = res.width || img.width;
         img.height = res.height || img.height;
         img.candidateIndex = nextIdx;
+        img.originalPhotoUrl = img.candidates[nextIdx];
+        img.photoEdit = res.darkBackground ? { removeDark: true } : undefined;
         renderImages();
         await openPreviewModal(img);
         showToast(`Ângulo ${nextIdx + 1}/${total} carregado!`, 'info');
@@ -1547,7 +1766,7 @@ async function startBatchFetch() {
       const label = q.targetName || q.ean || q.productName;
       el.fetchProgressLabel.textContent = `Buscando (${i + 1}/${queries.length}): ${label}`;
 
-      const res = await searchProductImage(q);
+      const res = await searchProductImage(q, { requireStudioEdges: true });
       placeholderRejectedCount += res.rejectedPlaceholders?.length || 0;
 
       if (res.found && res.blob) {
@@ -1582,6 +1801,10 @@ async function startBatchFetch() {
           height: h,
           customName: null,
           source: res.source,
+          originalPhotoUrl: res.originalUrl || res.url,
+          photoEdit: res.darkBackground ? { removeDark: true } : undefined,
+          photoGtin: q.ean,
+          photoProductName: q.productName || res.matchedTitle,
           candidates: res.candidates,
           candidateIndex: res.candidateIndex ?? 0,
         });
@@ -1655,6 +1878,8 @@ el.btnFillMissingFromRules.addEventListener('click', fillMissingFromRules);
 el.btnStartFetch.addEventListener('click', startBatchFetch);
 
 function closePreviewModal() {
+  ++previewRender;
+  clearPhotoDraft();
   el.previewModal.classList.remove('open');
   state.previewItemId = null;
 }
@@ -1693,8 +1918,8 @@ function triggerBlobDownload(blob, filename) {
 
 async function downloadSingleImage(img) {
   try {
-    const cfg = getResizeConfig();
     const match = computeMatch(img);
+    const cfg = photoExportConfig(img, match, getResizeConfig());
     if (match.blocked) return showToast(match.blocked, 'warning');
     const bytes = await processImageToBytes(img, cfg);
     const mime = resolveMimeType(img.file, cfg.format);
@@ -1734,7 +1959,7 @@ async function exportZip(retryOnly = false) {
       const { img, match } = queue[i];
       el.progressLabel.textContent = `Processando (${i + 1}/${queue.length}): ${match.outputName}`;
       try {
-        const bytes = await processImageToBytes(img, cfg);
+        const bytes = await processImageToBytes(img, photoExportConfig(img, match, cfg));
         const finalName = deduplicateName(match.outputName, usedNames);
         entries.push({ name: finalName, data: bytes });
         zipFailures.delete(img.id);
@@ -1851,8 +2076,9 @@ async function* processedVersions() {
   const queue = state.images.map(img => ({ img, match: computeMatch(img) }));
   for (const { img, match } of queue) {
     if (!match.selected || !match.matched || match.blocked) continue;
-    const bytes = await processImageToBytes(img, cfg);
-    const file = new File([bytes], match.outputName, { type: resolveMimeType(img.file, cfg.format) });
+    const imageCfg = photoExportConfig(img, match, cfg);
+    const bytes = await processImageToBytes(img, imageCfg);
+    const file = new File([bytes], match.outputName, { type: resolveMimeType(img.file, imageCfg.format) });
     yield { id: match.selected.id, file };
   }
 }

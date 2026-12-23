@@ -294,3 +294,23 @@ test('enhanceEcommerceImage cleans near-white border to pure #ffffff, sharpens e
   assert.equal(isLowResolution(800, 800), false);
   assert.equal(isLowResolution(1500, 1500), false);
 });
+
+test('fundo preto uniforme é removido pelas bordas e preserva detalhes pretos no rótulo', async () => {
+  const { removeUniformDarkBackground, hasStudioEdges } = await import('../src/core/image-processor.js');
+  const data = createRgbaCanvas(40, 50, [0, 0, 0, 255]);
+  fillRect(data, 40, 50, 10, 5, 20, 40, [242, 242, 242, 255]);
+  fillRect(data, 40, 50, 16, 15, 6, 8, [0, 0, 0, 255]);
+  assert.equal(hasStudioEdges(data, 40, 50), true);
+  assert.equal(removeUniformDarkBackground(data, 40, 50), true);
+  assert.equal(data[3], 0);
+  assert.equal(data[(16 * 40 + 17) * 4 + 3], 255);
+});
+
+test('fundo com cenário nas bordas fica fora dos candidatos automáticos', async () => {
+  const { removeUniformDarkBackground, hasStudioEdges } = await import('../src/core/image-processor.js');
+  const data = createRgbaCanvas(40, 50, [112, 88, 61, 255]);
+  fillRect(data, 40, 50, 10, 5, 20, 40, [242, 242, 242, 255]);
+  assert.equal(hasStudioEdges(data, 40, 50), false);
+  assert.equal(removeUniformDarkBackground(data, 40, 50), false);
+  assert.equal(data[3], 255);
+});

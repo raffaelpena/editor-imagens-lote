@@ -558,8 +558,10 @@ function editorSuite(offline) {
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 320;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#509c31';
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, 320, 320);
+      ctx.fillStyle = '#509c31';
+      ctx.fillRect(30, 30, 260, 260);
       ctx.fillStyle = '#352395';
       ctx.fillRect(35, 40, 250, 120);
       const png = await new Promise(resolve => canvas.toBlob(resolve));

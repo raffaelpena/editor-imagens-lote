@@ -301,9 +301,81 @@ export function loadImageElement(url) {
   });
 }
 
+function edgeCoverage(rgba, width, height, qualifies) {
+  const row = y => {
+    let count = 0;
+    for (let x = 0; x < width; x++) count += qualifies((y * width + x) * 4, rgba);
+    return count / width;
+  };
+  const column = x => {
+    let count = 0;
+    for (let y = 0; y < height; y++) count += qualifies((y * width + x) * 4, rgba);
+    return count / height;
+  };
+  return Math.min(row(0), row(height - 1), column(0), column(width - 1));
+}
+
+const nearBlack = (i, data) => Math.max(data[i], data[i + 1], data[i + 2]) <= 34 &&
+  Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) <= 14;
+
+export function hasUniformDarkEdges(data, width, height) {
+  return edgeCoverage(data, width, height, nearBlack) >= 0.98;
+}
+
+export function hasStudioEdges(data, width, height) {
+  const lightOrTransparent = (i, rgba) => rgba[i + 3] < 16 || Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) >= 238;
+  return edgeCoverage(data, width, height, lightOrTransparent) >= 0.96 ||
+    hasUniformDarkEdges(data, width, height);
+}
+
+// Remove só o preto neutro conectado ao perímetro. Texto e detalhes no interior
+// da embalagem não fazem parte do fundo.
+export function removeUniformDarkBackground(data, width, height) {
+  if (width < 4 || height < 4 || !hasUniformDarkEdges(data, width, height)) return false;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let length = 0;
+  function enqueue(pixel) {
+    if (!visited[pixel] && nearBlack(pixel * 4, data)) {
+      visited[pixel] = 1;
+      queue[length++] = pixel;
+    }
+  }
+  for (let x = 0; x < width; x++) { enqueue(x); enqueue(total - width + x); }
+  for (let y = 0; y < height; y++) { enqueue(y * width); enqueue(y * width + width - 1); }
+  for (let i = 0; i < length; i++) {
+    const pixel = queue[i];
+    if (pixel % width > 0) enqueue(pixel - 1);
+    if (pixel % width < width - 1) enqueue(pixel + 1);
+    if (pixel >= width) enqueue(pixel - width);
+    if (pixel + width < total) enqueue(pixel + width);
+  }
+  if (length > total * 0.92 || length < total * 0.05) return false;
+  for (let i = 0; i < length; i++) data[queue[i] * 4 + 3] = 0;
+  return true;
+}
+
+function prepareSource(image, edit) {
+  if (!edit?.crop && !edit?.removeDark) return { source: image, darkRemoved: false };
+  const { x, y, width, height } = edit.crop || { x: 0, y: 0, width: 1, height: 1 };
+  const sx = Math.min(image.naturalWidth - 1, Math.floor(x * image.naturalWidth));
+  const sy = Math.min(image.naturalHeight - 1, Math.floor(y * image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.min(image.naturalWidth - sx, Math.round(width * image.naturalWidth)));
+  canvas.height = Math.max(1, Math.min(image.naturalHeight - sy, Math.round(height * image.naturalHeight)));
+  const ctx = canvas.getContext('2d', { willReadFrequently: edit.removeDark });
+  ctx.drawImage(image, sx, sy, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+  if (!edit.removeDark) return { source: canvas, darkRemoved: false };
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const darkRemoved = removeUniformDarkBackground(pixels.data, canvas.width, canvas.height);
+  if (darkRemoved) ctx.putImageData(pixels, 0, 0);
+  return { source: canvas, darkRemoved };
+}
+
 function measureImageCrop(imageEl, cfg) {
-  const natW = imageEl.naturalWidth;
-  const natH = imageEl.naturalHeight;
+  const natW = imageEl.naturalWidth ?? imageEl.width;
+  const natH = imageEl.naturalHeight ?? imageEl.height;
   if (!cfg.autoTrim && !cfg.stripSideBanner) {
     return { sx: 0, sy: 0, sw: natW, sh: natH, trimmed: false, bannerStripped: false };
   }
@@ -462,7 +534,8 @@ export function enhanceEcommerceImage(rgba, width, height, options = {}) {
 
 export async function renderToCanvas(imgObj, canvas, cfg) {
   const imageEl = await loadImageElement(imgObj.url);
-  const crop = measureImageCrop(imageEl, cfg);
+  const { source, darkRemoved } = prepareSource(imageEl, imgObj.photoEdit);
+  const crop = measureImageCrop(source, cfg);
   const dims = computeTargetDimensions(crop.sw, crop.sh, cfg);
 
   // Compose source crop + target dims
@@ -477,10 +550,10 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
   const ctx = canvas.getContext('2d', { willReadFrequently: Boolean(cfg.enhanceQuality) });
   const mime = resolveMimeType(imgObj.file, cfg.format);
   // Apply white/opaque background across ALL resize modes unless transparentBg is explicitly checked
-  const needsOpaqueBg = mime === 'image/jpeg' || (cfg.enabled && !cfg.transparentBg);
+  const needsOpaqueBg = darkRemoved || mime === 'image/jpeg' || (cfg.enabled && !cfg.transparentBg);
 
   if (needsOpaqueBg) {
-    ctx.fillStyle = cfg.bgColor || '#ffffff';
+    ctx.fillStyle = darkRemoved ? '#ffffff' : cfg.bgColor || '#ffffff';
     ctx.fillRect(0, 0, dims.outW, dims.outH);
   } else {
     ctx.clearRect(0, 0, dims.outW, dims.outH);
@@ -488,7 +561,7 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(imageEl, finalSx, finalSy, finalSw, finalSh, dims.drawX, dims.drawY, dims.drawW, dims.drawH);
+  ctx.drawImage(source, finalSx, finalSy, finalSw, finalSh, dims.drawX, dims.drawY, dims.drawW, dims.drawH);
 
   if (cfg.enhanceQuality) {
     const imgData = ctx.getImageData(0, 0, dims.outW, dims.outH);
@@ -502,12 +575,13 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
     dims: { ...dims, sx: finalSx, sy: finalSy, sw: finalSw, sh: finalSh },
     mime,
     crop,
+    darkRemoved,
   };
 }
 
 export async function processImageToBytes(imgObj, cfg) {
   // Fast path: if resize, autoTrim, stripSideBanner and enhanceQuality are OFF and output format is original, keep exact original bytes!
-  if (!cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && !cfg.enhanceQuality && cfg.format === 'original') {
+  if (!imgObj.photoEdit && !cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && !cfg.enhanceQuality && cfg.format === 'original') {
     const buf = await imgObj.file.arrayBuffer();
     return new Uint8Array(buf);
   }

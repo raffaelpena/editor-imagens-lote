@@ -1879,3 +1879,16 @@ input[type="color"] {
   font-size: 0.8rem;
   color: var(--text-muted);
 }
+
+.photo-preview-controls { padding: 10px 16px; border-top: 1px solid var(--border); }
+.photo-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.photo-preview-actions + .photo-preview-actions { margin-top: 6px; }
+.photo-preview-actions input:not([type="file"]) { flex: 1 1 200px; min-width: 0; }
+#photoEditStatus { font-size: .8rem; color: var(--text-muted); }
+#photoEditStatus:not(:empty) { margin-top: 8px; }
+.photo-crop-stage { position: relative; touch-action: none; cursor: crosshair; overflow: hidden; user-select: none; max-width: 100%; }
+.photo-crop-stage img, .photo-replacement-preview { display: block; max-width: 100%; max-height: 48vh; object-fit: contain; }
+#photoCropSelection { position: absolute; border: 2px solid #38bdf8; box-shadow: 0 0 0 150vmax #0f172a80; pointer-events: none; }
+.photo-file-input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+label[for="photoReplacementFile"]:has(+ input:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+#previewModal .modal-footer, #previewModal .modal-footer > div { flex-wrap: wrap; gap: 8px; }

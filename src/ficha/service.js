@@ -112,6 +112,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     found: true,
     photoStatus: res.confirmed ? 'ok' : 'check',
     photoEvidence: res.confirmed ? 'gtin' : 'review',
+    photoDarkBackground: Boolean(res.darkBackground),
     photoSource: res.source || '',
     photoTitle: res.matchedTitle || '',
     photoUrl: res.originalUrl || res.url || '',

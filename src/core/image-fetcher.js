@@ -1,3 +1,4 @@
+import { hasStudioEdges, hasUniformDarkEdges } from './image-processor.js';
 import { CATALOG_STORES, matchesSkuName, measures, conflictsWithSku, plausibleSkuName, packageType, isLogisticsPack, photoVariantConflict } from './sku.js';
 // Browser-native product image search by EAN/GTIN or product name
 // Features:
@@ -417,7 +418,10 @@ export async function fetchAndValidateImage(url, options = {}) {
       return { ok: false, reason: check.reason, rejectedPlaceholder: true };
     }
 
-    return { ok: true, blob, width: natW, height: natH, url: finalUrl, reason: null };
+    if (options.requireStudioEdges && !hasStudioEdges(data, aw, ah)) {
+      return { ok: false, qualityRejected: true, reason: 'Fundo irregular nas bordas' };
+    }
+    return { ok: true, blob, width: natW, height: natH, url: finalUrl, reason: null, darkBackground: hasUniformDarkEdges(data, aw, ah) };
   } catch (err) {
     return { ok: false, reason: err?.message || 'Imagem inválida' };
   } finally {
@@ -711,6 +715,7 @@ export async function searchProductImage(query, options = {}) {
   let productName = cleanText(query.productName || '');
 
   const rejectedPlaceholders = [];
+  const rejectedQuality = new Set();
   const baseName = sanitizeFilenamePart(targetName || ean || productName || 'produto');
   let bestFallback = null;
   let capturedGrounding = null;
@@ -749,6 +754,7 @@ export async function searchProductImage(query, options = {}) {
     let localFallback = null;
     for (let i = 0; i < candidates.length; i++) {
       const asset = candidates[i];
+      if (options.excludePhotoUrl && imageIdentity(asset) === imageIdentity(options.excludePhotoUrl)) continue;
       const assetName = String(asset).split(/[?#]/)[0].split('/').pop();
       const imageCodes = (assetName.match(/\b\d{8,14}\b/g) || []).filter(validGtin);
       if (strict && ean && imageCodes.length && !imageCodes.includes(ean)) {
@@ -775,6 +781,7 @@ export async function searchProductImage(query, options = {}) {
           found: true,
           priority: strict ? (confirmed ? 3 : evidence.exact ? 2 : 1) : priority,
           confirmed,
+          darkBackground: res.darkBackground,
           reviewReason,
           failures,
           conflicts,
@@ -806,6 +813,8 @@ export async function searchProductImage(query, options = {}) {
         if (!localFallback || hit.width * hit.height > localFallback.width * localFallback.height) {
           localFallback = hit;
         }
+      } else if (res.qualityRejected) {
+        rejectedQuality.add(source);
       } else if (res.rejectedPlaceholder) {
         rejectedPlaceholders.push({ source, url: candidates[i], reason: res.reason });
       }
@@ -894,6 +903,7 @@ export async function searchProductImage(query, options = {}) {
     conflicts,
     reason: rejectedPlaceholders.length
       ? `Apenas imagem placeholder encontrada (${rejectedPlaceholders[0].reason})`
-      : 'Produto não encontrado nos catálogos consultados',
+      : rejectedQuality.size ? `Fotos descartadas por fundo irregular (${[...rejectedQuality].join(', ')})`
+        : 'Produto não encontrado nos catálogos consultados',
   };
 }

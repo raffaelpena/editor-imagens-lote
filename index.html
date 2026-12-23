@@ -567,6 +567,33 @@
       </div>
       <div class="modal-body">
         <canvas id="previewCanvas"></canvas>
+        <div id="photoCropStage" class="photo-crop-stage hidden">
+          <img id="photoCropImage" alt="Imagem original para recortar" draggable="false" />
+          <div id="photoCropSelection" hidden></div>
+        </div>
+        <img id="photoReplacementPreview" class="photo-replacement-preview hidden" alt="Foto encontrada para conferência" />
+      </div>
+      <div class="photo-preview-controls">
+        <div class="photo-preview-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoCrop">Recortar</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoDark">Remover fundo escuro</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="btnPhotoReset">Desfazer ajustes</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPhotoSearch">Buscar outra foto</button>
+          <label class="btn btn-secondary btn-sm" for="photoReplacementFile">Trocar arquivo</label>
+          <input type="file" id="photoReplacementFile" accept="image/*" class="photo-file-input" />
+        </div>
+        <div id="photoCropControls" class="photo-preview-actions hidden">
+          <span>Arraste para selecionar a embalagem inteira.</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btnPhotoApplyCrop" disabled>Aplicar recorte</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnPhotoCancelCrop">Cancelar</button>
+        </div>
+        <form id="photoSearchForm" class="photo-preview-actions hidden">
+          <input id="photoSearchQuery" aria-label="GTIN ou descrição da variante" placeholder="GTIN ou descrição da variante" required />
+          <button type="submit" class="btn btn-primary btn-sm" id="btnPhotoFind">Buscar</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnPhotoCancelSearch">Cancelar</button>
+          <button type="button" class="btn btn-primary btn-sm hidden" id="btnPhotoUseCandidate">Usar esta foto</button>
+        </form>
+        <div id="photoEditStatus" role="status"></div>
       </div>
       <div class="modal-footer">
         <span id="modalMeta"></span>

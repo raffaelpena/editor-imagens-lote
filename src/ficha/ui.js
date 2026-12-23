@@ -480,7 +480,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoStatus = 'searching';
     render();
     try {
-      const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.() });
+      const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.(), requireStudioEdges: true });
       if (manual() || !items.includes(item)) return;
       if (hasPhoto() && (!res.file || res.photoStatus !== 'ok')) {
         item.photoStatus = previous;
@@ -491,6 +491,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoManual = false;
       item.photoStatus = res.photoStatus;
       item.photoEvidence = res.photoEvidence;
+      item.photoDarkBackground = Boolean(res.photoDarkBackground);
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
       item.photoUrl = res.photoUrl;
@@ -546,7 +547,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     // Garante o nome exato <COD_SIG>.jpg antes de enviar
     const targetName = buildTargetPhotoFilename(item, file.type || 'image/jpeg');
     const renamedFile = file.name === targetName ? file : new File([file], targetName, { type: file.type || 'image/jpeg' });
-    await addFiles([renamedFile], item.catalogProductId || null);
+    await addFiles([renamedFile], item.catalogProductId || null, {
+      photoGtin: item.gtin,
+      photoProductName: item.erpDescription || item.ecommerceName,
+      originalPhotoUrl: item.photoUrl,
+      photoEdit: item.photoDarkBackground ? { removeDark: true } : undefined,
+      source: item.photoSource,
+    });
     item.sentToEditor = true;
     await saveItem(item);
     render();
@@ -880,6 +887,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           item.photoManual = true;
           if (item.photoStatus === 'searching') item.photoStatus = 'check';
           item.photoCandidateIndex = nextIdx;
+          item.photoDarkBackground = Boolean(res.darkBackground);
           item.photoUrl = url;
           item.photoWidth = res.width || item.photoWidth;
           item.photoHeight = res.height || item.photoHeight;
@@ -903,6 +911,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         item.photoCandidates = [];
         item.photoStatus = res.photoStatus;
         item.photoSource = res.photoSource;
+        item.photoDarkBackground = false;
         item.photoTitle = res.photoTitle;
         item.photoUrl = res.photoUrl;
         item.photoWidth = res.photoWidth;
@@ -971,6 +980,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoCandidates = [];
       item.photoStatus = res.photoStatus;
       item.photoSource = res.photoSource;
+      item.photoDarkBackground = false;
       item.photoTitle = res.photoTitle;
       item.photoUrl = '';
       item.photoCompatLabel = res.photoCompatLabel;
@@ -1021,6 +1031,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoCandidates = [];
     item.photoStatus = res.photoStatus;
     item.photoSource = res.photoSource;
+    item.photoDarkBackground = false;
     item.photoTitle = res.photoTitle;
     item.photoUrl = '';
     item.photoCompatLabel = res.photoCompatLabel;
@@ -1050,6 +1061,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoCandidates = [];
     item.photoStatus = res.photoStatus;
     item.photoSource = 'Ctrl+V';
+    item.photoDarkBackground = false;
     item.photoTitle = 'Imagem colada';
     item.photoUrl = '';
     item.photoCompatLabel = 'Foto colada (Ctrl+V)';
