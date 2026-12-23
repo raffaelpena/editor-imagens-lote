@@ -427,7 +427,15 @@ test('Gerar com IA percorre serviço e função com autenticação, catálogo e 
     descricao_linear: 'Para cães e gatos. Caixa com 12 unidades de 300 g.',
   }));
   t.mock.method(globalThis, 'fetch', async url => {
-    if (url.includes('/auth/')) return Response.json({});
+    if (String(url).includes('/auth/')) return Response.json({});
+    if (url.hostname === 'api.search.brave.com') {
+      assert.match(url.searchParams.get('q'), /"7898770420035"/);
+      return Response.json({ web: { results: [
+        { url: 'https://example.org/monster', title: '<b>Monster</b>' },
+        { url: 'javascript:alert(1)', title: 'Inválido' },
+        { url: 'https://example.org/monster', title: 'Duplicado' },
+      ] } });
+    }
     if (url.includes('generativelanguage')) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] });
     return Response.json([{ items: [catalogItem('Outro', '7891098042569'), catalogItem(title, monster.gtin)] }]);
   });
@@ -446,6 +454,12 @@ test('Gerar com IA percorre serviço e função com autenticação, catálogo e 
     body: JSON.stringify({ action: 'lookup-sku', gtin: monster.gtin, store: 'https://www.savegnago.com.br' }),
   }));
   assert.deepEqual((await lookup.json())[0].items.map(x => x.ean), [monster.gtin]);
+  const web = await handler(new Request('https://test.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer test' },
+    body: JSON.stringify({ action: 'search-web', gtin: monster.gtin, title: monster.erpDescription }),
+  }));
+  assert.equal(web.status, 200);
+  assert.deepEqual(await web.json(), { results: [{ title: 'Monster', url: 'https://example.org/monster' }] });
 });
 
 test('um GTIN com volume errado não interrompe a busca em outra fonte', async () => {

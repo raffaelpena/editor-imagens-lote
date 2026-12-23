@@ -208,6 +208,44 @@ Deno.serve(async (request) => {
 
   const action = body.action;
 
+  if (action === 'search-web') {
+    const gtin = typeof body.gtin === 'string' && /^\d{8,14}$/.test(body.gtin) ? body.gtin : '';
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 180) : '';
+    if (!gtin && title.length < 3) return jsonResp(request, 400, { error: 'Informe o GTIN ou a descrição do produto.' });
+
+    const key = Deno.env.get('BRAVE_SEARCH_API_KEY');
+    if (!key) return jsonResp(request, 503, { error: 'A pesquisa web ainda não foi configurada no Supabase.' });
+
+    const url = new URL('https://api.search.brave.com/res/v1/web/search');
+    url.search = new URLSearchParams({
+      q: [gtin && '"' + gtin + '"', title].filter(Boolean).join(' '),
+      count: '8', country: 'BR', search_lang: 'pt-br', safesearch: 'strict',
+    }).toString();
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 429) return jsonResp(request, 429, { error: 'Limite da pesquisa web atingido. Tente mais tarde.' });
+      if (!response.ok) throw new Error('Consulta indisponível');
+      const data = await response.json();
+      const results = [];
+      const seen = new Set<string>();
+      for (const row of Array.isArray(data.web?.results) ? data.web.results : []) {
+        if (typeof row.url !== 'string' || typeof row.title !== 'string') continue;
+        let link;
+        try { link = new URL(row.url); } catch { continue; }
+        if (link.protocol !== 'https:' || link.username || link.password || seen.has(link.href)) continue;
+        seen.add(link.href);
+        results.push({ url: link.href, title: stripHtml(row.title).slice(0, 180) });
+        if (results.length === 8) break;
+      }
+      return jsonResp(request, 200, { results });
+    } catch {
+      return jsonResp(request, 502, { error: 'O serviço de pesquisa web está indisponível.' });
+    }
+  }
+
   if (action === 'lookup-sku') {
     const { gtin, store } = body;
     if (typeof gtin !== 'string' || !/^\d{8,14}$/.test(gtin) ||

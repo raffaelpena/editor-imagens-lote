@@ -273,3 +273,27 @@ export function wrapManualFileForItem(item, rawFile) {
     file,
   };
 }
+
+export async function searchWebForItem(item, { accessToken, fetchImpl = globalThis.fetch } = {}) {
+  const res = await fetchImpl(SUPABASE_URL + '/functions/v1/ecommerce-enrich', {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: 'Bearer ' + accessToken,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action: 'search-web', gtin: item.gtin, title: item.erpDescription || item.ecommerceName }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Falha na pesquisa web.');
+  return (Array.isArray(data.results) ? data.results : []).flatMap(row => {
+    try {
+      const url = new URL(row.url);
+      return url.protocol === 'https:' && !url.username && !url.password && typeof row.title === 'string'
+        ? [{ url: url.href, title: row.title }] : [];
+    } catch {
+      return [];
+    }
+  });
+}

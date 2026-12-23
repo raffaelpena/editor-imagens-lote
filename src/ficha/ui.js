@@ -22,6 +22,7 @@ import {
   buildTargetPhotoFilename,
   findOfficialPhotoForItem,
   findProductDataForItem,
+  searchWebForItem,
   loadPhotoFromManualUrl,
   fetchImageViaEdgeProxy,
   enrichBatchWithAi,
@@ -43,6 +44,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   let searchQuery = '';
   let isSearchingBatch = false;
   const searchingData = new Set();
+  const webResults = new Map();
   let cancelBatch = false;
 
   // Blobs/Files da sessão (NUNCA salvos no IndexedDB EditorImagensFicha)
@@ -300,11 +302,18 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             ${item.sentToEditor ? '<span class="badge badge-green">No Editor ✓</span>' : ''}
             ${item.gtin ? `<button type="button" class="btn btn-secondary btn-xs" data-action="search-data"
               ${searchingData.has(item.id) ? 'disabled' : ''}>${searchingData.has(item.id) ? 'Buscando dados…' : 'Buscar dados'}</button>` : ''}
+            ${item.gtin || item.erpDescription || item.ecommerceName ? `<button type="button" class="btn btn-secondary btn-xs" data-action="search-web"
+              ${webResults.get(item.id)?.pending ? 'disabled' : ''}>Pesquisar na web</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" data-action="enrich-ai" title="Gerar textos e categoria com IA usando grounding real">Gerar com IA</button>
             <button type="button" class="btn btn-danger-ghost btn-xs" data-action="remove" title="Remover item">Remover</button>
           </div>
         </div>
 
+        ${webResults.has(item.id) ? `<div class="ficha-data-source" role="status">
+          ${escapeHtml(webResults.get(item.id).message)}
+          ${webResults.get(item.id).links?.length ? '<ul>' + webResults.get(item.id).links.map(link =>
+            `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.title || link.url)}</a></li>`).join('') + '</ul>' : ''}
+        </div>` : ''}
         ${item.grounding?.source ? `<div class="ficha-data-source">Dados de ${escapeHtml((item.grounding.sources || [item.grounding.source]).join(', '))}</div>` : ''}
         ${item.aiConflictAlert ? `<div class="ficha-conflict-banner"><strong>Conflito detectado pela IA:</strong> ${escapeHtml(item.aiConflictAlert)}</div>` : ''}
 
@@ -850,6 +859,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       await saveItem(item);
     } else if (action === 'remove') {
       setSessionPhoto(item.id, null);
+      webResults.delete(item.id);
       items = items.filter((it) => it.id !== item.id);
       if (storage) await storage.deleteItem(item.id);
       render();
@@ -862,6 +872,20 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         linearDescription: 'Descrição Linear',
       };
       await copyText(item[field], labels[field] || field);
+    } else if (action === 'search-web') {
+      const accessToken = getAccessToken?.();
+      if (!accessToken) return notify('Entre na sua conta para pesquisar na web.', 'warning');
+      if (webResults.get(item.id)?.pending) return;
+      webResults.set(item.id, { pending: true, message: 'Pesquisando na web…' });
+      render();
+      try {
+        const links = await searchWebForItem(item, { accessToken });
+        if (items.includes(item)) webResults.set(item.id, { links,
+          message: links.length ? 'Resultados da web para conferir' : 'Nenhuma página encontrada.' });
+      } catch (error) {
+        if (items.includes(item)) webResults.set(item.id, { message: error.message });
+      }
+      render();
     } else if (action === 'search-data') {
       await searchDataForSingle(item);
     } else if (action === 'search-photo') {
