@@ -5,6 +5,7 @@ import {
   detectContentBounds,
   computeTargetDimensions,
   enhanceEcommerceImage,
+  assessImageQuality,
 } from '../src/core/image-processor.js';
 import {
   parseSearchQueries,
@@ -37,6 +38,24 @@ function fillRect(buf, w, h, x0, y0, rw, rh, color) {
     }
   }
 }
+
+test('qualidade distingue áreas suaves de bordas nítidas', () => {
+  const w = 40, h = 40;
+  const soft = createRgbaCanvas(w, h, [120, 120, 120, 255]);
+  const sharp = createRgbaCanvas(w, h, [120, 120, 120, 255]);
+  for (let y = 8; y < 32; y++) for (let x = 8; x < 32; x++) {
+    const i = (y * w + x) * 4;
+    const value = x % 2 ? 30 : 220;
+    sharp[i] = sharp[i + 1] = sharp[i + 2] = value;
+  }
+  assert.ok(assessImageQuality(sharp, w, h).sharpness > assessImageQuality(soft, w, h).sharpness);
+  assert.equal(assessImageQuality(soft, w, h).contrast, 0);
+});
+
+test('ampliação 4× mantém proporção e respeita 400%', () => {
+  const dims = computeTargetDimensions(300, 200, { enabled: true, mode: 'percent', percent: 400 });
+  assert.deepEqual([dims.outW, dims.outH], [1200, 800]);
+});
 
 test('Example 1: detectContentBounds trims excess white margins and drops tiny disconnected hanger hook', () => {
   const w = 400;

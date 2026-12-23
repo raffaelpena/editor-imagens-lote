@@ -532,11 +532,38 @@ export function enhanceEcommerceImage(rgba, width, height, options = {}) {
   return rgba;
 }
 
+// Scores are guidance for conservative local corrections, not a claim that
+// enlargement can recover detail absent from the original.
+export function assessImageQuality(rgba, width, height) {
+  if (!rgba || width < 5 || height < 5) return { sharpness: 0, contrast: 0, samples: 0 };
+  const step = Math.max(1, Math.floor(Math.max(width, height) / 512));
+  const gray = i => (rgba[i] * 0.2126 + rgba[i + 1] * 0.7152 + rgba[i + 2] * 0.0722);
+  let count = 0, sum = 0, sumSq = 0, lapSum = 0, lapSq = 0;
+  for (let y = step; y < height - step; y += step) {
+    for (let x = step; x < width - step; x += step) {
+      const i = (y * width + x) * 4;
+      if (rgba[i + 3] < 32 || Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) > 248) continue;
+      const value = gray(i);
+      const lap = gray(i - step * 4) + gray(i + step * 4) + gray(i - step * width * 4) + gray(i + step * width * 4) - 4 * value;
+      count++; sum += value; sumSq += value * value; lapSum += lap; lapSq += lap * lap;
+    }
+  }
+  if (!count) return { sharpness: 0, contrast: 0, samples: 0 };
+  return {
+    sharpness: Math.max(0, lapSq / count - (lapSum / count) ** 2),
+    contrast: Math.sqrt(Math.max(0, sumSq / count - (sum / count) ** 2)),
+    samples: count,
+  };
+}
+
 export async function renderToCanvas(imgObj, canvas, cfg) {
   const imageEl = await loadImageElement(imgObj.url);
   const { source, darkRemoved } = prepareSource(imageEl, imgObj.photoEdit);
   const crop = measureImageCrop(source, cfg);
   const dims = computeTargetDimensions(crop.sw, crop.sh, cfg);
+  if ((cfg.adaptiveEnhance || (cfg.mode === 'percent' && cfg.percent >= 200)) && dims.outW * dims.outH > 16_000_000) {
+    throw new Error('Ampliação excede 16 megapixels. Escolha uma escala menor.');
+  }
 
   // Compose source crop + target dims
   const finalSx = crop.sx + dims.sx;
@@ -563,10 +590,14 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, finalSx, finalSy, finalSw, finalSh, dims.drawX, dims.drawY, dims.drawW, dims.drawH);
 
-  if (cfg.enhanceQuality) {
+  if (cfg.enhanceQuality || cfg.adaptiveEnhance) {
     const imgData = ctx.getImageData(0, 0, dims.outW, dims.outH);
+    const quality = cfg.adaptiveEnhance ? assessImageQuality(imgData.data, dims.outW, dims.outH) : null;
+    const enlarged = dims.drawW > crop.sw * 1.2 || dims.drawH > crop.sh * 1.2;
     enhanceEcommerceImage(imgData.data, dims.outW, dims.outH, {
       cleanWhiteBg: needsOpaqueBg && (cfg.bgColor || '#ffffff').toLowerCase() === '#ffffff',
+      contrast: quality ? (quality.samples && quality.contrast < 45 ? 1.06 : 1) : 1.06,
+      sharpenAmount: quality ? (!quality.samples || quality.sharpness > 300 ? 0 : quality.sharpness < 100 && enlarged ? 0.7 : 0.4) : 0.45,
     });
     ctx.putImageData(imgData, 0, 0);
   }
@@ -581,7 +612,7 @@ export async function renderToCanvas(imgObj, canvas, cfg) {
 
 export async function processImageToBytes(imgObj, cfg) {
   // Fast path: if resize, autoTrim, stripSideBanner and enhanceQuality are OFF and output format is original, keep exact original bytes!
-  if (!imgObj.photoEdit && !cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && !cfg.enhanceQuality && cfg.format === 'original') {
+  if (!imgObj.photoEdit && !cfg.enabled && !cfg.autoTrim && !cfg.stripSideBanner && !cfg.enhanceQuality && !cfg.adaptiveEnhance && cfg.format === 'original') {
     const buf = await imgObj.file.arrayBuffer();
     return new Uint8Array(buf);
   }

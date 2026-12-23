@@ -23,6 +23,7 @@ export const DEFAULT_RESIZE_CONFIG = Object.freeze({
   autoTrim: true,
   stripSideBanner: true,
   enhanceQuality: true,
+  adaptiveEnhance: false,
   noUpscale: false,
   format: 'original',
   quality: 95,
@@ -127,7 +128,7 @@ export function normalizeProjectSnapshot(raw = {}) {
       mode: VALID_RESIZE_MODES.has(rawResize.mode) ? rawResize.mode : base.resizeConfig.mode,
       width: rawResize.width === '' || rawResize.width === 0 ? 0 : clampInt(rawResize.width, 1, 15000, base.resizeConfig.width),
       height: rawResize.height === '' || rawResize.height === 0 ? 0 : clampInt(rawResize.height, 1, 15000, base.resizeConfig.height),
-      percent: clampInt(rawResize.percent, 5, 300, base.resizeConfig.percent),
+      percent: clampInt(rawResize.percent, 5, 400, base.resizeConfig.percent),
       bgColor: typeof rawResize.bgColor === 'string' && /^#[0-9a-f]{6}$/i.test(rawResize.bgColor)
         ? rawResize.bgColor.toLowerCase()
         : base.resizeConfig.bgColor,
@@ -136,6 +137,7 @@ export function normalizeProjectSnapshot(raw = {}) {
       autoTrim: typeof rawResize.autoTrim === 'boolean' ? rawResize.autoTrim : base.resizeConfig.autoTrim,
       stripSideBanner: typeof rawResize.stripSideBanner === 'boolean' ? rawResize.stripSideBanner : base.resizeConfig.stripSideBanner,
       enhanceQuality: typeof rawResize.enhanceQuality === 'boolean' ? rawResize.enhanceQuality : base.resizeConfig.enhanceQuality,
+      adaptiveEnhance: typeof rawResize.adaptiveEnhance === 'boolean' ? rawResize.adaptiveEnhance : base.resizeConfig.adaptiveEnhance,
       noUpscale: typeof rawResize.noUpscale === 'boolean' ? rawResize.noUpscale : base.resizeConfig.noUpscale,
       format: VALID_FORMATS.has(rawResize.format) ? rawResize.format : base.resizeConfig.format,
       quality: clampInt(rawResize.quality, 30, 100, base.resizeConfig.quality),
@@ -166,6 +168,7 @@ export function snapshotsEqual(a, b) {
     na.resizeConfig.autoTrim === nb.resizeConfig.autoTrim &&
     na.resizeConfig.stripSideBanner === nb.resizeConfig.stripSideBanner &&
     na.resizeConfig.enhanceQuality === nb.resizeConfig.enhanceQuality &&
+    na.resizeConfig.adaptiveEnhance === nb.resizeConfig.adaptiveEnhance &&
     na.resizeConfig.noUpscale === nb.resizeConfig.noUpscale &&
     na.resizeConfig.format === nb.resizeConfig.format &&
     na.resizeConfig.quality === nb.resizeConfig.quality

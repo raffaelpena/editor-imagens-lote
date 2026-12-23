@@ -172,6 +172,7 @@ const el = {
   optAutoTrim: document.getElementById('optAutoTrim'),
   optStripSideBanner: document.getElementById('optStripSideBanner'),
   optEnhanceQuality: document.getElementById('optEnhanceQuality'),
+  optAdaptiveEnhance: document.getElementById('optAdaptiveEnhance'),
   optNoUpscale: document.getElementById('optNoUpscale'),
   outputFormat: document.getElementById('outputFormat'),
   outputQuality: document.getElementById('outputQuality'),
@@ -327,6 +328,7 @@ function getResizeConfig() {
     autoTrim: el.optAutoTrim.checked,
     stripSideBanner: el.optStripSideBanner.checked,
     enhanceQuality: el.optEnhanceQuality.checked,
+    adaptiveEnhance: el.optAdaptiveEnhance.checked,
     noUpscale: el.optNoUpscale.checked,
     format: el.outputFormat.value,
     quality: (parseInt(el.outputQuality.value, 10) || 95) / 100,
@@ -359,6 +361,7 @@ function captureCurrentSnapshot() {
       autoTrim: el.optAutoTrim.checked,
       stripSideBanner: el.optStripSideBanner.checked,
       enhanceQuality: el.optEnhanceQuality.checked,
+      adaptiveEnhance: el.optAdaptiveEnhance.checked,
       noUpscale: el.optNoUpscale.checked,
       format: el.outputFormat.value,
       quality: parseInt(el.outputQuality.value, 10) || 95,
@@ -394,6 +397,7 @@ function applySnapshotToEditor(snapshot) {
     el.optAutoTrim.checked = rc.autoTrim ?? true;
     el.optStripSideBanner.checked = rc.stripSideBanner ?? true;
     el.optEnhanceQuality.checked = rc.enhanceQuality ?? true;
+    el.optAdaptiveEnhance.checked = rc.adaptiveEnhance ?? false;
     el.optNoUpscale.checked = rc.noUpscale ?? false;
     el.outputFormat.value = rc.format || 'original';
     el.outputQuality.value = String(rc.quality ?? 95);
@@ -1097,6 +1101,7 @@ el.outputQuality.addEventListener('input', () => {
   el.optAutoTrim,
   el.optStripSideBanner,
   el.optEnhanceQuality,
+  el.optAdaptiveEnhance,
   el.optNoUpscale,
   el.outputFormat,
   el.optIgnoreExt,

@@ -356,6 +356,8 @@
                     <button type="button" class="preset-chip" data-w="1200" data-h="1200" data-mode="pad">1200&times;1200</button>
                     <button type="button" class="preset-chip" data-w="1920" data-h="1080" data-mode="fit">1920&times;1080</button>
                     <button type="button" class="preset-chip" data-scale="50" data-mode="percent">50%</button>
+                    <button type="button" class="preset-chip" data-scale="200" data-mode="percent">Ampliar 2×</button>
+                    <button type="button" class="preset-chip" data-scale="400" data-mode="percent">Ampliar 4×</button>
                   </div>
 
                   <div class="form-grid">
@@ -383,7 +385,7 @@
                     <div class="form-group full hidden" id="percentGroup">
                       <label for="targetPercent">Escala (%)</label>
                       <div class="range-row">
-                        <input type="range" id="targetPercent" min="5" max="300" step="5" value="50" />
+                        <input type="range" id="targetPercent" min="5" max="400" step="5" value="50" />
                         <span class="range-value" id="percentValue">50%</span>
                       </div>
                     </div>
@@ -417,6 +419,10 @@
                       <label class="check-row" style="margin-top:4px;">
                         <input type="checkbox" id="optEnhanceQuality" checked />
                         <span>Melhorar nitidez, contraste suave e branco puro (<code>#ffffff</code>)</span>
+                      </label>
+                      <label class="check-row" style="margin-top:4px;">
+                        <input type="checkbox" id="optAdaptiveEnhance" />
+                        <span>Ajustar nitidez e contraste conforme a foto (útil ao ampliar; não cria detalhes novos)</span>
                       </label>
                     </div>
 

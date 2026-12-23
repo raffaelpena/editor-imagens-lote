@@ -50,7 +50,7 @@ test('normalizeProjectSnapshot sanitizes invalid values, computes rulesCount and
   assert.deepEqual(snap.matchOptions, { ignoreExt: false, partialMatch: true, onlyMatched: true });
   assert.equal(snap.resizeConfig.width, 15000);
   assert.equal(snap.resizeConfig.height, 600);
-  assert.equal(snap.resizeConfig.percent, 300);
+  assert.equal(snap.resizeConfig.percent, 400);
   assert.equal(snap.resizeConfig.bgColor, '#ffffff');
   assert.equal(snap.resizeConfig.padMargin, 25);
   assert.equal(snap.resizeConfig.format, 'image/webp');
