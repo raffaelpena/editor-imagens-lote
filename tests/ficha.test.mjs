@@ -15,9 +15,10 @@ import {
   getItemOverallStatus,
   buildFichaCsv,
 } from '../src/ficha/model.js';
-import { validateProxyImageUrl } from '../src/ficha/ssrf-guard.js';
+import { validateProxyImageUrl, extractProductImageFromHtml, fetchWithValidatedRedirects } from '../src/ficha/ssrf-guard.js';
+import { isValidEan, expandErpForSearch, extractUnitWeights, selectVtexSku } from '../src/ficha/query-expander.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
-import { buildTargetPhotoFilename, buildGoogleImagesUrl, findOfficialPhotoForItem, enrichBatchWithAi } from '../src/ficha/service.js';
+import { buildTargetPhotoFilename, buildGoogleImagesUrl, findOfficialPhotoForItem, loadPhotoFromManualUrl, enrichBatchWithAi } from '../src/ficha/service.js';
 
 test('parseWeightInfo extracts unit and total weight for multipacks, promo packs and simple weights', () => {
   const mp1 = parseWeightInfo('CAT CHOW ADULTO CARNE 10x1KG');
@@ -691,4 +692,318 @@ test('um arquivo que identifica outro GTIN não confirma a imagem do SKU', async
   });
   assert.equal(photo.photoStatus, 'not_found');
   assert.match(photo.photoCompatDetails.join(' '), /outro GTIN/);
+});
+
+test('isValidEan valida dígito GS1 e rejeita placeholders, códigos curtos e prefixos internos ERP', () => {
+  // Rejeitados
+  assert.equal(isValidEan('—'), false);
+  assert.equal(isValidEan('-'), false);
+  assert.equal(isValidEan(''), false);
+  assert.equal(isValidEan('10830'), false);
+  assert.equal(isValidEan('11237'), false);
+  assert.equal(isValidEan('3000001817901'), false);
+  assert.equal(isValidEan('2000000000008'), false);
+  assert.equal(isValidEan('0000000000000'), false);
+  assert.equal(isValidEan('7896048915819'), false);
+
+  // Aceitos (GS1 reais)
+  assert.equal(isValidEan('7896048915818'), true);
+  assert.equal(isValidEan('7891000481028'), true);
+  assert.equal(isValidEan('01234565'), true);
+});
+
+test('expandErpForSearch e extractUnitWeights expandem siglas ERP pet shop e extraem peso unitário', () => {
+  assert.equal(
+    expandErpForSearch('GN CAO SENIOR MP FRA&AR IN SC12KG'),
+    'Guabi Natural Cao Senior Mini e Pequeno Frango e Arroz Integral 12kg'
+  );
+  assert.equal(
+    expandErpForSearch('GP BIF CAO FGO ASSD 12X60G'),
+    'GranPlus Bifinho Cao Frango Assado 60g'
+  );
+  assert.equal(
+    expandErpForSearch('FARO CAES AD MP CAR FRA VEG SC 15KG'),
+    'Faro Caes Adultos Mini e Pequeno Carne Frango Vegetais 15kg'
+  );
+  assert.equal(
+    expandErpForSearch('ONE PLUS GATO TRT URI CAST FRG/SLM FD4X2,5KG'),
+    'Purina ONE Plus Gato Trato Urinario Castrados Frango e Salmao 2,5kg'
+  );
+  assert.equal(
+    expandErpForSearch('GMT SH GATO SLM GRLD CX18X100G'),
+    'Gourmet Sache Gato Salmao Grelhado 100g'
+  );
+  assert.equal(
+    expandErpForSearch('SPEC DOG SP FILH RMG CARN LEG PCT 15KG+1,5KG PROMO'),
+    'Special Dog Super Premium Filhotes Racas Medias e Grandes Carne Legumes 15kg 16,5kg'
+  );
+
+  assert.deepEqual(extractUnitWeights('FD4X2,5KG').acceptedWeights, ['2,5kg']);
+  assert.deepEqual(extractUnitWeights('CX18X100G').acceptedWeights, ['100g']);
+  assert.deepEqual(extractUnitWeights('12X60G').acceptedWeights, ['60g']);
+  assert.deepEqual(extractUnitWeights('15KG+1,5KG').acceptedWeights, ['15kg', '16,5kg']);
+});
+
+test('selectVtexSku escolhe exatamente o SKU do peso unitário (4x3kg -> 3kg; 15kg não escolhe 20kg)', () => {
+  const vtexProducts = [
+    {
+      productName: 'Ração GranPlus Choice Cães Adultos Frango e Carne',
+      brand: 'GranPlus',
+      items: [
+        {
+          ean: '7896048900001',
+          name: '1 kg',
+          nameComplete: 'Ração GranPlus Choice Cães Adultos Frango e Carne 1 kg',
+          images: [{ imageUrl: 'https://americanpet.vteximg.com.br/arquivos/ids/10/1kg-1.jpg' }],
+        },
+        {
+          ean: '7896048900003',
+          name: '3 kg',
+          nameComplete: 'Ração GranPlus Choice Cães Adultos Frango e Carne 3 kg',
+          images: [
+            { imageUrl: 'https://americanpet.vteximg.com.br/arquivos/ids/30/7896048900003-2.jpg' },
+            { imageUrl: 'https://americanpet.vteximg.com.br/arquivos/ids/31/7896048900003-1.jpg' },
+          ],
+        },
+        {
+          ean: '7896048900020',
+          name: '20 kg',
+          nameComplete: 'Ração GranPlus Choice Cães Adultos Frango e Carne 20 kg',
+          images: [{ imageUrl: 'https://americanpet.vteximg.com.br/arquivos/ids/200/20kg-1.jpg' }],
+        },
+      ],
+    },
+  ];
+
+  // Fardo 4x3kg deve escolher o SKU unitário de 3kg e priorizar a foto frontal (-1)
+  const picked3kg = selectVtexSku(vtexProducts, {
+    gtin: '10830',
+    erpDesc: 'GP CHOICE CAO AD FRG CAR FD 4X3KG',
+  });
+  assert.ok(picked3kg);
+  assert.equal(picked3kg.sku.name, '3 kg');
+  assert.match(picked3kg.images[0], /7896048900003-1\.jpg$/);
+
+  // Sacaria de 15kg NÃO pode escolher o SKU de 20kg nem o de 1kg
+  const rejected15kg = selectVtexSku(vtexProducts, {
+    gtin: '—',
+    erpDesc: 'GP CHOICE CAO AD FRG CAR SC 15KG',
+  });
+  assert.equal(rejected15kg, null);
+});
+
+test('extractProductImageFromHtml e validateProxyImageUrl cobrem og:image, JSON-LD, novas lojas e bloqueio anti-SSRF em redirects', async () => {
+  const newAllowedUrls = [
+    'https://www.americanpet.com.br/racao-guabi-natural-12kg/p',
+    'https://www.atacadao.com.br/racao-faro-15kg/p',
+    'https://www.drhato.com.br/racao-granplus/p',
+    'https://www.polipet.com.br/racao-premier/p',
+    'https://www.agrosolo.com.br/racao-special-dog/p',
+    'https://www.granplus.com.br/produtos/bifinho',
+    'https://www.biofreshpet.com.br/caes/senior',
+    'https://www.casadoprodutor.com.br/produto/x',
+    'https://www.metaonline.com.br/produto/y',
+    'https://www.nutri.vet.br/produto/z',
+    'https://images.openpetfoodfacts.org/images/products/789/front.jpg',
+    'https://images.openfoodfacts.org/images/products/789/front.jpg',
+  ];
+  for (const u of newAllowedUrls) {
+    assert.equal(validateProxyImageUrl(u).ok, true, `Deveria aceitar ${u}`);
+  }
+
+  const html = `
+    <html>
+      <head>
+        <meta content="https://evil.example.com/steal.jpg" property="og:image" />
+        <meta name="twitter:image" content="https://images.petz.com.br/fotos/999_mini.jpg" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Ração Guabi Natural Cães Sênior 12 kg",
+            "image": [
+              "https://americanpet.vtexassets.com/arquivos/ids/501/7896048915818-2.jpg",
+              "https://americanpet.vtexassets.com/arquivos/ids/502/7896048915818-1.jpg"
+            ]
+          }
+        </script>
+      </head>
+    </html>
+  `;
+  const extracted = extractProductImageFromHtml(html, 'https://www.americanpet.com.br/racao/p');
+  assert.equal(extracted.title, 'Ração Guabi Natural Cães Sênior 12 kg');
+  assert.match(extracted.imageUrl, /7896048915818-1\.jpg$/);
+  assert.ok(extracted.candidates.includes('https://images.petz.com.br/fotos/999.jpg'));
+  assert.ok(!extracted.candidates.some((c) => c.includes('evil.example.com')));
+
+  // Bloqueia redirect malicioso para IP privado/metadata AWS
+  const evilRedirect = await fetchWithValidatedRedirects('https://www.americanpet.com.br/racao/p', {
+    fetchImpl: async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+      }),
+  });
+  assert.equal(evilRedirect.ok, false);
+  assert.match(evilRedirect.reason, /anti-SSRF/i);
+});
+
+test('Edge Function search-photo (cascata 4 níveis) + proxy-image HTML funcionam de ponta a ponta', async (t) => {
+  let handler;
+  const envMap = new Map([
+    ['SUPABASE_URL', 'https://test.invalid'],
+    ['SUPABASE_ANON_KEY', 'anon'],
+    ['GEMINI_API_KEY', 'gem-key'],
+  ]);
+  globalThis.Deno = {
+    serve: (fn) => { handler = fn; },
+    env: { get: (k) => envMap.get(k) },
+  };
+  t.after(() => { delete globalThis.Deno; });
+
+  // Re-import com query string exclusiva para registrar o handler atualizado
+  await import(`../supabase/functions/ecommerce-enrich/index.ts?cascade=${Date.now()}`);
+  assert.equal(typeof handler, 'function');
+
+  const fakeJpeg = new Uint8Array(2400).fill(0xff);
+  const seenUrls = [];
+  let geminiPayloads = [];
+
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    seenUrls.push(url);
+
+    if (url.includes('/auth/v1/user')) return Response.json({ id: 'user-1' });
+
+    // Atacadão responde na busca expandida ft= com SKUs 1kg e 12kg
+    if (url.includes('atacadao.com.br/api/catalog_system/pub/products/search?ft=')) {
+      if (url.includes('Guabi')) {
+        return Response.json([
+          {
+            productName: 'Ração Guabi Natural Cães Sênior Mini e Pequeno Frango e Arroz Integral',
+            brand: 'Guabi Natural',
+            description: '<p>Alimento super premium para cães sênior de porte mini e pequeno.</p>',
+            linkText: 'racao-guabi-natural-senior-12kg',
+            items: [
+              {
+                ean: '7896048915800',
+                name: '2,5 kg',
+                nameComplete: 'Ração Guabi Natural Cães Sênior Mini e Pequeno Frango e Arroz Integral 2,5 kg',
+                images: [{ imageUrl: 'https://atacadaobr.vtexassets.com/arquivos/ids/101-1200-1200/2-5kg.jpg' }],
+              },
+              {
+                ean: '7896048915818',
+                name: '12 kg',
+                nameComplete: 'Ração Guabi Natural Cães Sênior Mini e Pequeno Frango e Arroz Integral 12 kg',
+                images: [{ imageUrl: 'https://atacadaobr.vtexassets.com/arquivos/ids/102-1500-1500/12kg-1.jpg' }],
+              },
+            ],
+          },
+        ]);
+      }
+      return Response.json([]);
+    }
+
+    // Demais lojas VTEX vazias para testar fallback até o Nível 4 (Gemini Search Grounding)
+    if (url.includes('/api/catalog_system/pub/products/search')) {
+      return Response.json([]);
+    }
+
+    if (url.includes('generativelanguage.googleapis.com')) {
+      geminiPayloads.push(JSON.parse(init.body));
+      return Response.json({
+        candidates: [
+          {
+            content: { parts: [{ text: 'Encontrado em https://www.biofreshpet.com.br/racao-biofresh-senior-10kg' }] },
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { uri: 'https://www.biofreshpet.com.br/racao-biofresh-senior-10kg', title: 'Biofresh Sênior 10kg' } },
+              ],
+            },
+          },
+        ],
+      });
+    }
+
+    // Simula página bloqueada por Cloudflare no Biofresh (HTTP 403) para testar fallback pageUrl
+    if (url === 'https://www.biofreshpet.com.br/racao-biofresh-senior-10kg') {
+      return new Response('Cloudflare challenge', { status: 403, headers: { 'content-type': 'text/html' } });
+    }
+
+    // Página HTML real na American Pet para testar proxy-image com página de produto
+    if (url === 'https://www.americanpet.com.br/bifinho-granplus-60g/p') {
+      return new Response(
+        `<html><head><meta property="og:title" content="Bifinho GranPlus Cães Frango Assado 60g" />` +
+          `<meta property="og:image" content="https://americanpet.vtexassets.com/arquivos/ids/777/bifinho-60g.jpg" /></head></html>`,
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+      );
+    }
+
+    if (url.endsWith('.jpg')) {
+      return new Response(fakeJpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    }
+
+    return new Response(null, { status: 404 });
+  });
+
+  const edgeFetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/ecommerce-enrich')) {
+      return handler(new Request(url, init));
+    }
+    return globalThis.fetch(url, init);
+  };
+
+  // 1) Código interno 3000001817901 NÃO dispara alternateIds_Ean e acha SKU 12kg no Atacadão via nome expandido
+  const guabiItem = createFichaItem({
+    codSig: '10830',
+    gtin: '3000001817901',
+    erpDescription: 'GN CAO SENIOR MP FRA&AR IN SC12KG',
+  });
+  const hitVtex = await findOfficialPhotoForItem(guabiItem, {
+    accessToken: 'jwt-token',
+    fetchImpl: edgeFetch,
+    skipPixelCheck: true,
+  });
+  assert.equal(seenUrls.some((u) => u.includes('alternateIds_Ean:3000001817901')), false);
+  assert.equal(hitVtex.found, true);
+  assert.equal(hitVtex.photoSource, 'Atacadão (Busca expandida)');
+  assert.equal(hitVtex.photoWidth, 1500);
+  assert.equal(hitVtex.photoHeight, 1500);
+  assert.match(hitVtex.photoUrl, /12kg-1\.jpg$/);
+  assert.match(hitVtex.grounding?.officialTitle || '', /12 kg/);
+
+  // 2) Produto fora do VTEX e sem SERPER_API_KEY cai silenciosamente no Nível 4 (Gemini Search Grounding sem temperature/top_p/top_k)
+  // e devolve photoPageUrl quando a loja bloqueia download server-side
+  const biofreshItem = createFichaItem({
+    codSig: '11237',
+    gtin: '—',
+    erpDescription: 'BIOFRESH CAO SENIOR GDE FRG 10KG',
+  });
+  const hitTier4 = await findOfficialPhotoForItem(biofreshItem, {
+    accessToken: 'jwt-token',
+    fetchImpl: edgeFetch,
+    skipPixelCheck: true,
+  });
+  assert.equal(geminiPayloads.length, 1);
+  assert.equal('generationConfig' in geminiPayloads[0], false);
+  assert.ok(Array.isArray(geminiPayloads[0].tools) && geminiPayloads[0].tools[0].google_search);
+  assert.equal(hitTier4.found, false);
+  assert.equal(hitTier4.photoPageUrl, 'https://www.biofreshpet.com.br/racao-biofresh-senior-10kg');
+  assert.match(hitTier4.photoCompatLabel, /Página encontrada/);
+
+  // 3) Colar URL normal da página de um produto extrai og:image via proxy-image e devolve File renomeado <COD_SIG>.jpg
+  const bifinhoItem = createFichaItem({
+    codSig: '99887-1',
+    gtin: '10830',
+    erpDescription: 'GP BIF CAO FGO ASSD 12X60G',
+  });
+  const manualPagePhoto = await loadPhotoFromManualUrl(
+    bifinhoItem,
+    'https://www.americanpet.com.br/bifinho-granplus-60g/p',
+    { accessToken: 'jwt-token', fetchImpl: edgeFetch, skipPixelCheck: true }
+  );
+  assert.equal(manualPagePhoto.photoStatus, 'ok');
+  assert.equal(manualPagePhoto.photoSource, 'American Pet (URL manual)');
+  assert.equal(manualPagePhoto.photoUrl, 'https://americanpet.vtexassets.com/arquivos/ids/777/bifinho-60g.jpg');
+  assert.equal(manualPagePhoto.file.name, '99887-1.jpg');
 });

@@ -1,13 +1,40 @@
 import { CATALOG_STORES } from '../../../src/core/sku.js';
-import { lookupProductData, skuImageEvidence } from '../../../src/core/image-fetcher.js';
+import {
+  lookupProductData,
+  skuImageEvidence,
+  selectBestFrontImage,
+  isPlaceholderUrl,
+} from '../../../src/core/image-fetcher.js';
 import { PET_CATEGORIES } from '../../../src/ficha/categories.js';
 import { validateAiFields } from '../../../src/ficha/model.js';
-import { retailSearchTerm, retailProductLinks, parseTonicaoProduct, parsePetzProduct, parsePetloveResults } from '../../../src/core/retail-sources.js';
+import {
+  isValidEan,
+  expandErpForSearch,
+  extractUnitWeights,
+  buildVtexSearchQueries,
+  selectVtexSku,
+} from '../../../src/ficha/query-expander.js';
+import {
+  validateProxyImageUrl,
+  extractProductImageFromHtml,
+  fetchWithValidatedRedirects,
+  MAX_HTML_BYTES,
+  MAX_IMAGE_BYTES,
+} from '../../../src/ficha/ssrf-guard.js';
+import {
+  retailSearchTerm,
+  retailProductLinks,
+  parseTonicaoProduct,
+  parsePetzProduct,
+  parsePetloveResults,
+} from '../../../src/core/retail-sources.js';
+
 // Supabase Edge Function: ecommerce-enrich
 // Ações:
-//  3. "lookup-sku": consulta VTEX por GTIN em lojas predefinidas.
-//  1. "enrich": enriquece lotes de até 10 SKUs via Gemini Structured Outputs com grounding real (Cobasi/OpenPetFoodFacts)
-//  2. "proxy-image": proxy de imagem com validação estrita anti-SSRF (HTTPS, bloqueio de IPs privados, allowlist, image/*, <= 10 MB)
+//  1. "enrich": enriquece lotes de até 10 SKUs via Gemini Structured Outputs com grounding real
+//  2. "proxy-image": proxy de imagem ou extração og:image/JSON-LD de página de produto com validação estrita anti-SSRF
+//  3. "lookup-sku": consulta VTEX por GTIN em lojas predefinidas
+//  4. "search-photo": cascata em 4 níveis (VTEX 8 lojas -> OpenPetFoodFacts/Cosmos -> Serper opcional -> Gemini Search Grounding)
 
 const ALLOWED_ORIGINS = [
   'https://raffaelpena.github.io',
@@ -15,28 +42,61 @@ const ALLOWED_ORIGINS = [
   'http://127.0.0.1',
 ];
 
-
-
-const ALLOWED_EXACT_HOSTS = [
-  'cobasi.vteximg.com.br',
-  'images.petz.com.br',
-  'purina.com.br',
-  'www.purina.com.br',
-  'www.petlove.com.br',
-  'petlove.com.br',
-  'cdn-cosmos.bluesoft.com.br',
-  'jauserve.com.br',
-  'www.jauserve.com.br',
-  'http2.mlstatic.com',
+const VTEX_CASCADE_STORES = [
+  { name: 'Cobasi', base: 'https://www.cobasi.com.br' },
+  { name: 'American Pet', base: 'https://www.americanpet.com.br' },
+  { name: 'Atacadão', base: 'https://www.atacadao.com.br' },
+  { name: 'Dr. Hato', base: 'https://www.drhato.com.br' },
+  { name: 'Polipet', base: 'https://www.polipet.com.br' },
+  { name: 'Agrosolo', base: 'https://www.agrosolo.com.br' },
+  { name: 'Savegnago', base: 'https://www.savegnago.com.br' },
+  { name: 'Bistek', base: 'https://www.bistek.com.br' },
 ];
 
-const ALLOWED_SUFFIX_HOSTS = ['.vtexassets.com', '.vteximg.com.br'];
+const VTEX_PRIORITY_GROUPS = [
+  [VTEX_CASCADE_STORES[0]],
+  [VTEX_CASCADE_STORES[1], VTEX_CASCADE_STORES[2]],
+  [VTEX_CASCADE_STORES[3], VTEX_CASCADE_STORES[4]],
+  [VTEX_CASCADE_STORES[5], VTEX_CASCADE_STORES[6], VTEX_CASCADE_STORES[7]],
+];
 
-const PRIVATE_OR_LOCAL_RE =
-  /^(?:localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|\[?::1\]?|\[?fe80:.*|\[?f[cd][0-9a-f]{2}:.*|.*\.local|.*\.internal)$/i;
-const RAW_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const TRUSTED_SERPER_DOMAINS = [
+  'petlove.com.br',
+  'petz.com.br',
+  'cobasi.com.br',
+  'americanpet.com.br',
+  'atacadao.com.br',
+  'drhato.com.br',
+  'polipet.com.br',
+  'agrosolo.com.br',
+  'granplus.com.br',
+  'biofreshpet.com.br',
+  'purina.com.br',
+  'savegnago.com.br',
+  'bistek.com.br',
+  'casadoprodutor.com.br',
+  'metaonline.com.br',
+  'nutri.vet.br',
+];
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const HOST_LABELS: Record<string, string> = {
+  'cobasi.com.br': 'Cobasi',
+  'petz.com.br': 'Petz',
+  'petlove.com.br': 'Petlove',
+  'americanpet.com.br': 'American Pet',
+  'atacadao.com.br': 'Atacadão',
+  'drhato.com.br': 'Dr. Hato',
+  'polipet.com.br': 'Polipet',
+  'agrosolo.com.br': 'Agrosolo',
+  'savegnago.com.br': 'Savegnago',
+  'bistek.com.br': 'Bistek',
+  'granplus.com.br': 'GranPlus',
+  'biofreshpet.com.br': 'Biofresh',
+  'purina.com.br': 'Purina',
+  'casadoprodutor.com.br': 'Casa do Produtor',
+  'metaonline.com.br': 'Meta Online',
+  'nutri.vet.br': 'Nutri.Vet',
+};
 
 function resolveCorsOrigin(req: Request): string {
   const origin = req.headers.get('Origin') || '';
@@ -51,6 +111,7 @@ function corsHeaders(req: Request, extra: Record<string, string> = {}): Record<s
     'Access-Control-Allow-Origin': resolveCorsOrigin(req),
     'Access-Control-Allow-Headers': 'authorization, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Expose-Headers': 'X-Resolved-Image-Url, X-Product-Title',
     'Cache-Control': 'no-store',
     Vary: 'Origin',
     ...extra,
@@ -59,31 +120,6 @@ function corsHeaders(req: Request, extra: Record<string, string> = {}): Record<s
 
 function jsonResp(req: Request, status: number, body: unknown): Response {
   return Response.json(body, { status, headers: corsHeaders(req) });
-}
-
-function validateProxyImageUrl(rawUrl: string): { ok: boolean; url?: string; reason?: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(String(rawUrl || '').trim());
-  } catch {
-    return { ok: false, reason: 'URL inválida.' };
-  }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'Apenas URLs https:// são permitidas.' };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'URLs com credenciais embutidas não são permitidas.' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host || PRIVATE_OR_LOCAL_RE.test(host) || RAW_IPV4_RE.test(host) || host.includes(':')) {
-    return { ok: false, reason: 'Host privado, loopback ou IP direto bloqueado (anti-SSRF).' };
-  }
-  const isExact = ALLOWED_EXACT_HOSTS.includes(host);
-  const isSuffix = ALLOWED_SUFFIX_HOSTS.some((s) => host.endsWith(s) && host.length > s.length + 1);
-  if (!isExact && !isSuffix) {
-    return { ok: false, reason: `Domínio não autorizado na allowlist: ${host}` };
-  }
-  return { ok: true, url: parsed.href };
 }
 
 function stripHtml(html: string): string {
@@ -98,6 +134,529 @@ function stripHtml(html: string): string {
     .replace(/\s+/g, ' ')
     .replace(/\.\s*\./g, '.')
     .trim();
+}
+
+function formatHostLabel(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
+    for (const [domain, label] of Object.entries(HOST_LABELS)) {
+      if (host === domain || host.endsWith('.' + domain)) return label;
+    }
+    return host;
+  } catch {
+    return 'Web';
+  }
+}
+
+function parseVtexDimensionsFromUrl(imageUrl: string): { width: number; height: number } {
+  const m = String(imageUrl || '').match(/\/arquivos\/ids\/\d+-(\d{2,5})-(\d{2,5})\//i);
+  if (m) {
+    return { width: parseInt(m[1], 10) || 0, height: parseInt(m[2], 10) || 0 };
+  }
+  return { width: 0, height: 0 };
+}
+
+function buildVtexPageUrl(storeBase: string, product: any): string {
+  const rawLink = typeof product?.link === 'string' ? product.link.trim() : '';
+  if (rawLink.startsWith('https://') && validateProxyImageUrl(rawLink).ok) {
+    return rawLink;
+  }
+  if (typeof product?.linkText === 'string' && /^[a-z0-9-]+$/i.test(product.linkText.trim())) {
+    return `${storeBase}/${product.linkText.trim()}/p`;
+  }
+  return '';
+}
+
+function buildVtexGrounding(product: any, sku: any, title: string, sourceLabel: string) {
+  const attributes: Record<string, string> = {};
+  const specKeys = Array.isArray(product?.allSpecifications) ? product.allSpecifications : [];
+  for (const key of specKeys) {
+    const val = product?.[key];
+    if (Array.isArray(val) && val.length > 0) {
+      const joined = val.map((v: unknown) => stripHtml(String(v || ''))).filter(Boolean).join(', ');
+      if (joined) attributes[key] = joined.slice(0, 300);
+    }
+  }
+  const rawDesc = product?.description || product?.metaTagDescription || '';
+  return {
+    officialTitle: stripHtml(title),
+    brand: stripHtml(product?.brand || ''),
+    description: stripHtml(rawDesc).slice(0, 1800),
+    attributes,
+    source: sourceLabel,
+  };
+}
+
+async function fetchVtexJson(url: string, timeoutMs = 3500): Promise<{ ok: boolean; unreachable?: boolean; data: any[] }> {
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return { ok: false, unreachable: res.status !== 404, data: [] };
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (/text\/html/i.test(ct)) {
+      return { ok: false, unreachable: true, data: [] };
+    }
+    const parsed = await res.json();
+    return { ok: true, data: Array.isArray(parsed) ? parsed : [] };
+  } catch {
+    return { ok: false, unreachable: true, data: [] };
+  }
+}
+
+async function searchSingleVtexStore(
+  store: { name: string; base: string },
+  { cleanEan, erpDesc, unitWeight, vtexQueries }: { cleanEan: string; erpDesc: string; unitWeight: string; vtexQueries: string[] }
+) {
+  // 1. Primeiro por EAN exato (apenas se isValidEan for true)
+  if (cleanEan) {
+    const eanUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(cleanEan)}`;
+    const eanRes = await fetchVtexJson(eanUrl, 3500);
+    if (eanRes.ok && eanRes.data.length > 0) {
+      const matched = selectVtexSku(eanRes.data, { gtin: cleanEan, erpDesc, unitWeight });
+      if (matched) {
+        const sourceLabel = matched.exactEan ? `${store.name} (EAN)` : `${store.name} (Busca expandida)`;
+        const pageUrl = buildVtexPageUrl(store.base, matched.product);
+        const evidence = skuImageEvidence(matched.product, matched.sku);
+        const grounding = buildVtexGrounding(matched.product, matched.sku, matched.title, sourceLabel);
+        const candidates = matched.images.map((imageUrl: string) => ({
+          imageUrl,
+          productTitle: grounding.officialTitle,
+          source: sourceLabel,
+          pageUrl,
+          ...parseVtexDimensionsFromUrl(imageUrl),
+          exact: matched.exactEan,
+          skuTitleVerified: evidence.skuTitleVerified,
+          sharedImages: evidence.sharedImages,
+        }));
+        return { candidates, grounding };
+      }
+    }
+    if (eanRes.unreachable) {
+      return null;
+    }
+  }
+
+  // 2. Depois por nome expandido (ft=<nome expandido>)
+  for (const queryText of vtexQueries) {
+    if (!queryText || queryText.length < 3) continue;
+    const ftUrl = `${store.base}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(queryText)}`;
+    const ftRes = await fetchVtexJson(ftUrl, 3500);
+    if (ftRes.unreachable) return null;
+    if (ftRes.ok && ftRes.data.length > 0) {
+      const matched = selectVtexSku(ftRes.data, { gtin: cleanEan, erpDesc, unitWeight });
+      if (matched) {
+        const sourceLabel = matched.exactEan ? `${store.name} (EAN)` : `${store.name} (Busca expandida)`;
+        const pageUrl = buildVtexPageUrl(store.base, matched.product);
+        const evidence = skuImageEvidence(matched.product, matched.sku);
+        const grounding = buildVtexGrounding(matched.product, matched.sku, matched.title, sourceLabel);
+        const candidates = matched.images.map((imageUrl: string) => ({
+          imageUrl,
+          productTitle: grounding.officialTitle,
+          source: sourceLabel,
+          pageUrl,
+          ...parseVtexDimensionsFromUrl(imageUrl),
+          exact: matched.exactEan,
+          skuTitleVerified: evidence.skuTitleVerified,
+          sharedImages: evidence.sharedImages,
+        }));
+        return { candidates, grounding };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function searchOpenFactsAndCosmosTier2(cleanEan: string, erpDesc: string, unitWeight: string, expandedQuery: string) {
+  if (!cleanEan) return null;
+  const weightSpec = extractUnitWeights(erpDesc, unitWeight);
+  const endpoints = [
+    { name: 'OpenPetFoodFacts', url: `https://world.openpetfoodfacts.org/api/v0/product/${encodeURIComponent(cleanEan)}.json` },
+    { name: 'OpenFoodFacts', url: `https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(cleanEan)}.json` },
+  ];
+
+  let discoveredGrounding: any = null;
+
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep.url, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!data || data.status !== 1 || !data.product) continue;
+      const p = data.product;
+      if ([data.code, p.code].some((c) => c && String(c) !== cleanEan)) continue;
+
+      const rawTitle = stripHtml(p.product_name_pt || p.product_name || '');
+      const fullTitle = [p.brands, rawTitle, p.quantity].filter(Boolean).join(' ').trim();
+
+      if (weightSpec.hasMeasure && fullTitle) {
+        const titleWeights = extractUnitWeights(fullTitle);
+        if (titleWeights.hasMeasure) {
+          if (titleWeights.kind !== weightSpec.kind) continue;
+          const compatible = titleWeights.acceptedAmounts.some((a: number) =>
+            weightSpec.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(5, Math.round(Math.max(a, b) * 0.005)))
+          );
+          if (!compatible) continue;
+        }
+      }
+
+      const grounding = {
+        officialTitle: rawTitle || fullTitle,
+        brand: stripHtml(p.brands || ''),
+        description: stripHtml(p.generic_name_pt || p.ingredients_text_pt || p.ingredients_text || '').slice(0, 1200),
+        attributes: {
+          ...(p.quantity ? { Quantidade: stripHtml(p.quantity) } : {}),
+        },
+        source: ep.name,
+      };
+      if (!discoveredGrounding && (grounding.officialTitle || grounding.brand)) {
+        discoveredGrounding = grounding;
+      }
+
+      const urls = selectBestFrontImage(
+        [
+          p.image_front_url,
+          p.selected_images?.front?.display?.pt,
+          p.selected_images?.front?.display?.en,
+          p.image_url,
+        ].filter((u) => typeof u === 'string' && u.length > 0),
+        cleanEan
+      ).filter((u: string) => !isPlaceholderUrl(u));
+
+      if (urls.length > 0) {
+        return {
+          candidates: urls.map((imageUrl: string) => ({
+            imageUrl,
+            productTitle: fullTitle || expandedQuery || cleanEan,
+            source: ep.name,
+            pageUrl: '',
+            width: 0,
+            height: 0,
+            exact: true,
+            skuTitleVerified: Boolean(rawTitle),
+            sharedImages: [],
+          })),
+          grounding,
+        };
+      }
+    } catch {
+      // Segue para próxima fonte
+    }
+  }
+
+  // Fallback Cosmos Bluesoft com verificação anti-placeholder
+  const cosmosUrl = `https://cdn-cosmos.bluesoft.com.br/products/${encodeURIComponent(cleanEan)}`;
+  try {
+    const hop = await fetchWithValidatedRedirects(cosmosUrl, { timeoutMs: 4500 });
+    if (hop.ok && hop.response?.ok) {
+      const ct = (hop.response.headers.get('content-type') || '').toLowerCase();
+      if (ct.startsWith('image/') && !isPlaceholderUrl(hop.finalUrl || cosmosUrl)) {
+        const bytes = await hop.response.arrayBuffer();
+        if (bytes.byteLength >= 2500 && bytes.byteLength <= MAX_IMAGE_BYTES) {
+          return {
+            candidates: [
+              {
+                imageUrl: hop.finalUrl || cosmosUrl,
+                productTitle: discoveredGrounding?.officialTitle || expandedQuery || cleanEan,
+                source: 'Bluesoft Cosmos (EAN)',
+                pageUrl: '',
+                width: 0,
+                height: 0,
+                exact: false,
+                skuTitleVerified: false,
+                sharedImages: [],
+              },
+            ],
+            grounding: discoveredGrounding,
+          };
+        }
+      }
+    }
+  } catch {
+    // Segue para Nível 3/4
+  }
+
+  return discoveredGrounding ? { candidates: [], grounding: discoveredGrounding } : null;
+}
+
+function isTitleWeightCompatible(candidateTitle: string, erpDesc: string, unitWeight: string): boolean {
+  const expected = extractUnitWeights(erpDesc, unitWeight);
+  if (!expected.hasMeasure) return true;
+  const actual = extractUnitWeights(candidateTitle);
+  if (!actual.hasMeasure) return true;
+  if (actual.kind !== expected.kind) return false;
+  return actual.acceptedAmounts.some((a: number) =>
+    expected.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(5, Math.round(Math.max(a, b) * 0.005)))
+  );
+}
+
+async function searchSerperTier3(expandedQuery: string, erpDesc: string, unitWeight: string) {
+  const serperKey = Deno.env.get('SERPER_API_KEY');
+  if (!serperKey || !expandedQuery) return null;
+
+  try {
+    const res = await fetch('https://google.serper.dev/images', {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': serperKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        q: `${expandedQuery} embalagem`,
+        gl: 'br',
+        hl: 'pt-br',
+        num: 8,
+      }),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const images = Array.isArray(data?.images) ? data.images : [];
+    const scored: { score: number; candidate: any }[] = [];
+
+    for (const img of images) {
+      const imageUrl = typeof img?.imageUrl === 'string' ? img.imageUrl.trim() : '';
+      if (!imageUrl.startsWith('https://') || isPlaceholderUrl(imageUrl)) continue;
+      const w = Number(img?.imageWidth) || 0;
+      const h = Number(img?.imageHeight) || 0;
+      if ((w > 0 && w < 300) || (h > 0 && h < 300)) continue;
+
+      const title = stripHtml(img?.title || expandedQuery);
+      if (!isTitleWeightCompatible(title, erpDesc, unitWeight)) continue;
+
+      const link = typeof img?.link === 'string' && img.link.startsWith('https://') ? img.link.trim() : '';
+      let domainHost = '';
+      try {
+        domainHost = new URL(link || imageUrl).hostname.toLowerCase().replace(/^www\./, '');
+      } catch {
+        continue;
+      }
+
+      const trustedIdx = TRUSTED_SERPER_DOMAINS.findIndex(
+        (d) => domainHost === d || domainHost.endsWith('.' + d)
+      );
+      const allowlistedImg = validateProxyImageUrl(imageUrl).ok;
+      const allowlistedPage = link ? validateProxyImageUrl(link).ok : false;
+
+      let score = 0;
+      if (trustedIdx !== -1) score += 100 - trustedIdx * 2;
+      if (allowlistedImg) score += 40;
+      if (allowlistedPage) score += 20;
+      if (w >= 800 && h >= 800) score += 25;
+
+      const label = formatHostLabel(link || imageUrl);
+      scored.push({
+        score,
+        candidate: {
+          imageUrl,
+          productTitle: title,
+          source: `${label} (Busca expandida)`,
+          pageUrl: allowlistedPage ? link : '',
+          width: w,
+          height: h,
+          exact: false,
+          skuTitleVerified: false,
+          sharedImages: [],
+        },
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.length > 0 ? scored.map((s) => s.candidate) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveGroundingRedirectUri(rawUri: string): Promise<string> {
+  const uri = String(rawUri || '').trim();
+  if (!uri.startsWith('https://')) return '';
+  if (validateProxyImageUrl(uri).ok) return uri;
+  if (!uri.startsWith('https://vertexaisearch.cloud.google.com/grounding-api-redirect/')) {
+    return '';
+  }
+  try {
+    const res = await fetch(uri, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3000),
+    });
+    const loc = res.headers.get('location') || '';
+    if (loc && validateProxyImageUrl(loc).ok) {
+      return new URL(loc).href;
+    }
+  } catch {
+    // Ignora redirect não resolvido
+  }
+  return '';
+}
+
+async function searchGeminiGroundingTier4(cleanEan: string, expandedQuery: string, erpDesc: string, unitWeight: string) {
+  const apiKey = Deno.env.get('GEMINI_API_KEY');
+  if (!apiKey || (!expandedQuery && !cleanEan)) return null;
+
+  const configuredModel = Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite';
+  const weightSpec = extractUnitWeights(erpDesc, unitWeight);
+  const weightHint = weightSpec.acceptedWeights.length
+    ? ` com peso/medida unitária exata de ${weightSpec.acceptedWeights.join(' ou ')}`
+    : '';
+  const prompt =
+    `Localize a URL oficial da página deste produto${weightHint} em grandes pet shops ou fabricantes brasileiros ` +
+    `(Petlove, Petz, Cobasi, GranPlus, Biofresh, Purina, Atacadão, Dr. Hato, American Pet, Polipet, Agrosolo). ` +
+    `Produto: ${cleanEan ? `EAN ${cleanEan} - ` : ''}${expandedQuery || erpDesc}. ` +
+    `Liste as URLs https:// diretas das páginas do produto encontradas.`;
+
+  // NUNCA enviar parâmetros descontinuados (temperature, top_p, top_k)
+  const requestBody = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    tools: [{ google_search: {} }],
+  });
+
+  const callGeminiSearch = async (modelName: string) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: requestBody,
+      signal: AbortSignal.timeout(14000),
+    });
+  };
+
+  try {
+    let gRes = await callGeminiSearch(configuredModel);
+    if (gRes.status === 404 && !Deno.env.get('GEMINI_MODEL') && configuredModel !== 'gemini-2.5-flash') {
+      gRes = await callGeminiSearch('gemini-2.5-flash');
+    }
+    if (!gRes.ok) return null;
+
+    const data = await gRes.json();
+    const candidate0 = data?.candidates?.[0];
+    const chunks = Array.isArray(candidate0?.groundingMetadata?.groundingChunks)
+      ? candidate0.groundingMetadata.groundingChunks
+      : [];
+    const rawText = (candidate0?.content?.parts || [])
+      .map((p: any) => String(p?.text || ''))
+      .join('\n');
+
+    const discoveredPages: { pageUrl: string; title: string }[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const chunk of chunks) {
+      const resolved = await resolveGroundingRedirectUri(chunk?.web?.uri || '');
+      if (resolved && !seenUrls.has(resolved)) {
+        seenUrls.add(resolved);
+        discoveredPages.push({
+          pageUrl: resolved,
+          title: stripHtml(chunk?.web?.title || expandedQuery),
+        });
+      }
+    }
+
+    for (const match of rawText.matchAll(/https:\/\/[^\s"'<>)\]]+/gi)) {
+      const cleanedUrl = match[0].replace(/[.,;]+$/, '');
+      const check = validateProxyImageUrl(cleanedUrl);
+      if (check.ok && check.url && !seenUrls.has(check.url)) {
+        seenUrls.add(check.url);
+        discoveredPages.push({
+          pageUrl: check.url,
+          title: expandedQuery,
+        });
+      }
+    }
+
+    if (discoveredPages.length === 0) return null;
+
+    const imageCandidates: any[] = [];
+    const pageOnlyFallbacks: any[] = [];
+
+    for (const entry of discoveredPages.slice(0, 4)) {
+      const hostLabel = formatHostLabel(entry.pageUrl);
+      // Se a própria URL retornada já for uma imagem direta na allowlist
+      if (/\.(?:jpe?g|png|webp|avif)(?:\?|$)/i.test(entry.pageUrl)) {
+        imageCandidates.push({
+          imageUrl: entry.pageUrl,
+          productTitle: entry.title || expandedQuery,
+          source: `${hostLabel} (Busca expandida)`,
+          pageUrl: '',
+          width: 0,
+          height: 0,
+          exact: false,
+          skuTitleVerified: false,
+          sharedImages: [],
+        });
+        continue;
+      }
+
+      try {
+        const hop = await fetchWithValidatedRedirects(entry.pageUrl, { timeoutMs: 7000 });
+        if (hop.ok && hop.response?.ok) {
+          const ct = (hop.response.headers.get('content-type') || '').toLowerCase();
+          if (ct.startsWith('image/')) {
+            imageCandidates.push({
+              imageUrl: hop.finalUrl || entry.pageUrl,
+              productTitle: entry.title || expandedQuery,
+              source: `${hostLabel} (Busca expandida)`,
+              pageUrl: '',
+              width: 0,
+              height: 0,
+              exact: false,
+              skuTitleVerified: false,
+              sharedImages: [],
+            });
+            continue;
+          }
+          if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+            const bytes = await hop.response.arrayBuffer();
+            if (bytes.byteLength <= MAX_HTML_BYTES) {
+              const html = new TextDecoder('utf-8').decode(bytes);
+              const extracted = extractProductImageFromHtml(html, hop.finalUrl || entry.pageUrl, {
+                gtin: cleanEan,
+                requireAllowlist: true,
+              });
+              const resolvedTitle = extracted.title || entry.title || expandedQuery;
+              if (extracted.imageUrl && isTitleWeightCompatible(resolvedTitle, erpDesc, unitWeight)) {
+                imageCandidates.push({
+                  imageUrl: extracted.imageUrl,
+                  productTitle: resolvedTitle,
+                  source: `${hostLabel} (Busca expandida)`,
+                  pageUrl: hop.finalUrl || entry.pageUrl,
+                  width: 0,
+                  height: 0,
+                  exact: false,
+                  skuTitleVerified: false,
+                  sharedImages: [],
+                });
+                continue;
+              }
+            }
+          }
+        }
+      } catch {
+        // Loja bloqueou fetch server-side (ex.: Cloudflare) -> devolve pageUrl validado como atalho clicável
+      }
+
+      pageOnlyFallbacks.push({
+        imageUrl: '',
+        productTitle: entry.title || expandedQuery,
+        source: `${hostLabel} (Página encontrada)`,
+        pageUrl: entry.pageUrl,
+        width: 0,
+        height: 0,
+        exact: false,
+        skuTitleVerified: false,
+        sharedImages: [],
+      });
+    }
+
+    return imageCandidates.length > 0 ? imageCandidates : pageOnlyFallbacks;
+  } catch {
+    return null;
+  }
 }
 
 const SYSTEM_PROMPT = `Você é um especialista sênior em cadastro de produtos pet para e-commerce e cupom fiscal/PDV brasileiro.
@@ -209,15 +768,94 @@ Deno.serve(async (request) => {
 
   const action = body.action;
 
+  // ============================================================
+  // AÇÃO 4: SEARCH-PHOTO (CASCATA EM 4 NÍVEIS)
+  // ============================================================
+  if (action === 'search-photo') {
+    const rawGtin = typeof body.gtin === 'string' ? body.gtin.trim() : '';
+    const validEan = isValidEan(rawGtin);
+    const cleanEan = validEan ? rawGtin : '';
+    const erpDesc = typeof body.erpDesc === 'string' ? body.erpDesc.trim().slice(0, 240) : '';
+    const unitWeight = typeof body.unitWeight === 'string' ? body.unitWeight.trim().slice(0, 40) : '';
+    const expandedQuery = expandErpForSearch(erpDesc);
+    const vtexQueries = buildVtexSearchQueries(erpDesc, unitWeight);
+
+    if (!cleanEan && expandedQuery.length < 3) {
+      return jsonResp(request, 400, { error: 'Informe um GTIN válido ou a descrição do produto.' });
+    }
+
+    // Nível 1: Cascata VTEX multi-lojas com timeout curto (3,5s) e parada antecipada
+    for (const group of VTEX_PRIORITY_GROUPS) {
+      const results = await Promise.all(
+        group.map((store) =>
+          searchSingleVtexStore(store, { cleanEan, erpDesc, unitWeight, vtexQueries })
+        )
+      );
+      const hit = results.find((r) => r && r.candidates.length > 0);
+      if (hit) {
+        return jsonResp(request, 200, {
+          candidates: hit.candidates,
+          grounding: hit.grounding,
+          expandedQuery,
+          validEan,
+        });
+      }
+    }
+
+    // Nível 2: Fallback OpenPetFoodFacts / OpenFoodFacts + Cosmos Bluesoft (apenas com EAN válido)
+    let fallbackGrounding: any = null;
+    if (cleanEan) {
+      const tier2 = await searchOpenFactsAndCosmosTier2(cleanEan, erpDesc, unitWeight, expandedQuery);
+      if (tier2?.grounding) fallbackGrounding = tier2.grounding;
+      if (tier2 && tier2.candidates.length > 0) {
+        return jsonResp(request, 200, {
+          candidates: tier2.candidates,
+          grounding: tier2.grounding || null,
+          expandedQuery,
+          validEan,
+        });
+      }
+    }
+
+    // Nível 3 (Opcional): Serper Images quando SERPER_API_KEY estiver configurada
+    const tier3Candidates = await searchSerperTier3(expandedQuery, erpDesc, unitWeight);
+    if (tier3Candidates && tier3Candidates.length > 0) {
+      return jsonResp(request, 200, {
+        candidates: tier3Candidates,
+        grounding: fallbackGrounding,
+        expandedQuery,
+        validEan,
+      });
+    }
+
+    // Nível 4: Fallback gratuito com Gemini Search Grounding (sem temperature/top_p/top_k)
+    const tier4Candidates = await searchGeminiGroundingTier4(cleanEan, expandedQuery, erpDesc, unitWeight);
+    if (tier4Candidates && tier4Candidates.length > 0) {
+      return jsonResp(request, 200, {
+        candidates: tier4Candidates,
+        grounding: fallbackGrounding,
+        expandedQuery,
+        validEan,
+      });
+    }
+
+    return jsonResp(request, 200, {
+      candidates: [],
+      grounding: fallbackGrounding,
+      expandedQuery,
+      validEan,
+    });
+  }
+
   if (action === 'lookup-retail-photo') {
-    const gtin = typeof body.gtin === 'string' && /^\d{8,14}$/.test(body.gtin) ? body.gtin : '';
+    const gtin = typeof body.gtin === 'string' && isValidEan(body.gtin) ? body.gtin.trim() : '';
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
     if (!title || title.length < 4) return jsonResp(request, 400, { error: 'Informe a descrição do produto.' });
     const readPage = async (url: string, latin1 = false) => {
       const response = await fetch(url, { signal: AbortSignal.timeout(7000), redirect: 'error' });
       if (!response.ok || !/text\/html/i.test(response.headers.get('content-type') || '')) return '';
       const bytes = await response.arrayBuffer();
-      if (bytes.byteLength > 2_000_000) return '';
+      if (bytes.byteLength > MAX_HTML_BYTES) return '';
       return new TextDecoder(latin1 ? 'windows-1252' : 'utf-8').decode(bytes);
     };
     const sources = [
@@ -235,12 +873,12 @@ Deno.serve(async (request) => {
           return parsePetloveResults(byName, title, gtin);
         }
         const links = retailProductLinks(listing, source.kind, title).slice(0, 3);
-        const pages = await Promise.all(links.map(link => readPage(link, source.kind === 'tonicao').catch(() => '')));
-        return pages.flatMap(page => source.kind === 'tonicao' ? parseTonicaoProduct(page, gtin) : parsePetzProduct(page, title, gtin));
+        const pages = await Promise.all(links.map((link: string) => readPage(link, source.kind === 'tonicao').catch(() => '')));
+        return pages.flatMap((page: string) => source.kind === 'tonicao' ? parseTonicaoProduct(page, gtin) : parsePetzProduct(page, title, gtin));
       } catch { return []; }
     };
     const petlove = await findSource(sources[0]);
-    if (petlove.some(row => row.exact)) return jsonResp(request, 200, { candidates: petlove });
+    if (petlove.some((row: any) => row.exact)) return jsonResp(request, 200, { candidates: petlove });
     const other = await Promise.all(sources.slice(1).map(findSource));
     return jsonResp(request, 200, { candidates: [...petlove, ...other.flat()].slice(0, 10) });
   }
@@ -264,7 +902,7 @@ Deno.serve(async (request) => {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: imageBase64 } }] }],
-          generationConfig: improve ? { responseModalities: ['TEXT', 'IMAGE'] } : { responseMimeType: 'application/json', temperature: 0.1 } }),
+          generationConfig: improve ? { responseModalities: ['TEXT', 'IMAGE'] } : { responseMimeType: 'application/json' } }),
         signal: AbortSignal.timeout(improve ? 80000 : 40000),
       });
       const data = await response.json().catch(() => ({}));
@@ -289,16 +927,17 @@ Deno.serve(async (request) => {
   }
 
   if (action === 'search-web') {
-    const gtin = typeof body.gtin === 'string' && /^\d{8,14}$/.test(body.gtin) ? body.gtin : '';
+    const gtin = typeof body.gtin === 'string' && isValidEan(body.gtin) ? body.gtin.trim() : '';
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 180) : '';
     if (!gtin && title.length < 3) return jsonResp(request, 400, { error: 'Informe o GTIN ou a descrição do produto.' });
 
     const key = Deno.env.get('BRAVE_SEARCH_API_KEY');
     if (!key) return jsonResp(request, 503, { error: 'A pesquisa web ainda não foi configurada no Supabase.' });
 
+    const expandedTitle = expandErpForSearch(title) || title;
     const url = new URL('https://api.search.brave.com/res/v1/web/search');
     url.search = new URLSearchParams({
-      q: [gtin && '"' + gtin + '"', title].filter(Boolean).join(' '),
+      q: [gtin && '"' + gtin + '"', expandedTitle].filter(Boolean).join(' '),
       count: '8', country: 'BR', search_lang: 'pt-br', safesearch: 'strict',
     }).toString();
     try {
@@ -328,8 +967,8 @@ Deno.serve(async (request) => {
 
   if (action === 'lookup-sku') {
     const { gtin, store } = body;
-    if (typeof gtin !== 'string' || !/^\d{8,14}$/.test(gtin) ||
-        !CATALOG_STORES.some(entry => entry.base === store)) {
+    if (typeof gtin !== 'string' || !isValidEan(gtin) ||
+        !CATALOG_STORES.some((entry: { base: string }) => entry.base === store)) {
       return jsonResp(request, 400, { error: 'GTIN ou loja inválida.' });
     }
     try {
@@ -355,7 +994,7 @@ Deno.serve(async (request) => {
   }
 
   // ============================================================
-  // AÇÃO 2: PROXY DE IMAGEM (ANTI-SSRF)
+  // AÇÃO 2: PROXY DE IMAGEM E EXTRAÇÃO DE PÁGINA DE PRODUTO (ANTI-SSRF)
   // ============================================================
   if (action === 'proxy-image') {
     const check = validateProxyImageUrl(body.url);
@@ -363,32 +1002,99 @@ Deno.serve(async (request) => {
       return jsonResp(request, 400, { error: check.reason || 'URL bloqueada.' });
     }
     try {
-      const imgRes = await fetch(check.url, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!imgRes.ok) {
-        return jsonResp(request, 502, { error: `Origem retornou HTTP ${imgRes.status}.` });
+      const hop = await fetchWithValidatedRedirects(check.url, { timeoutMs: 9000 });
+      if (!hop.ok || !hop.response) {
+        return jsonResp(request, hop.status || 400, { error: hop.reason || 'URL bloqueada.' });
       }
-      const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
-      if (!ct.startsWith('image/')) {
-        return jsonResp(request, 400, { error: `Content-Type inválido (esperado image/*, recebido ${ct || 'vazio'}).` });
+      const res = hop.response;
+      if (!res.ok) {
+        return jsonResp(request, 502, { error: `Origem retornou HTTP ${res.status}.` });
       }
-      const contentLen = parseInt(imgRes.headers.get('content-length') || '0', 10);
-      if (contentLen > MAX_IMAGE_BYTES) {
-        return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+
+      // Caso 1: URL direta de imagem (image/*)
+      if (ct.startsWith('image/')) {
+        const contentLen = parseInt(res.headers.get('content-length') || '0', 10);
+        if (contentLen > MAX_IMAGE_BYTES) {
+          return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.byteLength > MAX_IMAGE_BYTES) {
+          return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+        }
+        return new Response(bytes, {
+          status: 200,
+          headers: corsHeaders(request, {
+            'Content-Type': ct,
+            'X-Resolved-Image-Url': hop.finalUrl || check.url,
+          }),
+        });
       }
-      const bytes = new Uint8Array(await imgRes.arrayBuffer());
-      if (bytes.byteLength > MAX_IMAGE_BYTES) {
-        return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+
+      // Caso 2: Página HTML de produto -> extrair og:image / twitter:image / JSON-LD Product.image
+      if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+        const htmlLen = parseInt(res.headers.get('content-length') || '0', 10);
+        if (htmlLen > MAX_HTML_BYTES) {
+          return jsonResp(request, 413, { error: 'Página HTML excede o limite de 2 MB.' });
+        }
+        const htmlBytes = new Uint8Array(await res.arrayBuffer());
+        if (htmlBytes.byteLength > MAX_HTML_BYTES) {
+          return jsonResp(request, 413, { error: 'Página HTML excede o limite de 2 MB.' });
+        }
+        const encoding = /charset=(?:iso-8859-1|windows-1252|latin1)/i.test(ct) ? 'windows-1252' : 'utf-8';
+        const html = new TextDecoder(encoding).decode(htmlBytes);
+        const cleanGtin = typeof body.gtin === 'string' && isValidEan(body.gtin) ? body.gtin.trim() : '';
+        const extracted = extractProductImageFromHtml(html, hop.finalUrl || check.url, {
+          gtin: cleanGtin,
+          requireAllowlist: true,
+        });
+
+        if (!extracted.candidates.length) {
+          return jsonResp(request, 422, {
+            error: 'Não foi encontrada imagem principal (og:image ou JSON-LD) autorizada nesta página de produto.',
+          });
+        }
+
+        for (const candidateUrl of extracted.candidates.slice(0, 3)) {
+          const imgHop = await fetchWithValidatedRedirects(candidateUrl, { timeoutMs: 9000 });
+          if (!imgHop.ok || !imgHop.response?.ok) continue;
+          const imgRes = imgHop.response;
+          const imgCt = (imgRes.headers.get('content-type') || '').toLowerCase();
+          if (!imgCt.startsWith('image/')) continue;
+          const imgLen = parseInt(imgRes.headers.get('content-length') || '0', 10);
+          if (imgLen > MAX_IMAGE_BYTES) {
+            return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+          }
+          const imgBytes = new Uint8Array(await imgRes.arrayBuffer());
+          if (imgBytes.byteLength > MAX_IMAGE_BYTES) {
+            return jsonResp(request, 413, { error: 'Imagem excede o limite de 10 MB.' });
+          }
+          if (imgBytes.byteLength < 1000) continue;
+
+          const extraHeaders: Record<string, string> = {
+            'Content-Type': imgCt,
+            'X-Resolved-Image-Url': imgHop.finalUrl || candidateUrl,
+          };
+          if (extracted.title) {
+            extraHeaders['X-Product-Title'] = encodeURIComponent(extracted.title.slice(0, 200));
+          }
+          return new Response(imgBytes, {
+            status: 200,
+            headers: corsHeaders(request, extraHeaders),
+          });
+        }
+
+        return jsonResp(request, 502, {
+          error: 'Não foi possível baixar a imagem extraída da página do produto.',
+        });
       }
-      return new Response(bytes, {
-        status: 200,
-        headers: corsHeaders(request, { 'Content-Type': ct }),
+
+      return jsonResp(request, 400, {
+        error: `Content-Type inválido (esperado image/* ou text/html, recebido ${ct || 'vazio'}).`,
       });
     } catch {
-      return jsonResp(request, 502, { error: 'Falha ao baixar imagem da origem autorizada.' });
+      return jsonResp(request, 502, { error: 'Falha ao baixar imagem ou página da origem autorizada.' });
     }
   }
 
@@ -406,17 +1112,18 @@ Deno.serve(async (request) => {
       return jsonResp(request, 400, { error: 'Envie entre 1 e 10 itens em "items".' });
     }
 
-    // Completa grounding server-side quando o cliente não enviou
+    // Completa grounding server-side quando o cliente não enviou (apenas para EANs reais válidos)
     const prepared: { codSig: string; gtin: string; erpDesc: string; erpMaxChars: number; wmsRule: string; grounding: any }[] = [];
     for (const it of rawItems) {
       let grounding = it.grounding || null;
-      if ((!grounding || !grounding.officialTitle) && it.gtin) {
-        const fetched = await lookupProductData(String(it.gtin), { expectedSku: String(it.erpDesc || '') });
+      const gtinStr = String(it.gtin || '').trim();
+      if ((!grounding || !grounding.officialTitle) && isValidEan(gtinStr)) {
+        const fetched = await lookupProductData(gtinStr, { expectedSku: String(it.erpDesc || '') });
         if (fetched) grounding = fetched;
       }
       prepared.push({
         codSig: String(it.codSig || ''),
-        gtin: String(it.gtin || ''),
+        gtin: gtinStr,
         erpDesc: String(it.erpDesc || ''),
         erpMaxChars: Math.max(10, Math.min(80, Number(it.erpMaxChars) || 20)),
         wmsRule: String(it.wmsRule || ''),
@@ -438,7 +1145,6 @@ Deno.serve(async (request) => {
         },
       ],
       generationConfig: {
-        temperature: 0.2,
         responseMimeType: 'application/json',
         responseSchema: RESPONSE_SCHEMA,
       },
@@ -455,50 +1161,51 @@ Deno.serve(async (request) => {
         const errText = await gRes.text().catch(() => '');
         return jsonResp(request, 502, { error: `Erro na API Gemini (${gRes.status}): ${errText.slice(0, 200)}` });
       }
-function sanitizeUnitOnlyResponseItem(item: Record<string, string>) {
-  const stripPackTitle = (s: string) =>
-    String(s || '')
-      .replace(/\s*\((?:fardo|caixa|display|pct|pacote\s+com)[^)]*\)/gi, '')
-      .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
-        const u = unit.toLowerCase() === 'gr' ? 'g' : unit.toLowerCase();
-        return `${val.replace('.', ',')} ${u}`;
-      })
-      .replace(/\s+/g, ' ')
-      .trim();
 
-  const cleanErp = (s: string) =>
-    String(s || '')
-      .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
-        const u = unit.toUpperCase() === 'GR' ? 'G' : unit.toUpperCase();
-        return `${val.replace('.', ',')}${u}`;
-      })
-      .replace(/\b(?:FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP)\b/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+      const sanitizeUnitOnlyResponseItem = (item: Record<string, string>) => {
+        const stripPackTitle = (s: string) =>
+          String(s || '')
+            .replace(/\s*\((?:fardo|caixa|display|pct|pacote\s+com)[^)]*\)/gi, '')
+            .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
+              const u = unit.toLowerCase() === 'gr' ? 'g' : unit.toLowerCase();
+              return `${val.replace('.', ',')} ${u}`;
+            })
+            .replace(/\s+/g, ' ')
+            .trim();
 
-  const cleanDesc = (s: string) =>
-    String(s || '')
-      .replace(/em\s+(?:fardo|caixa|display|embalagem\s+coletiva)\s+com\s+\d+\s+(?:pacotes?|unidades?|sach[eê]s?|latas?)\s+de\s+(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l))(?:\s*\([^)]*total[^)]*\))?/gi, 'em embalagem de $1')
-      .replace(/\s*\((?:peso\s+)?total\s+[^)]*\)/gi, '')
-      .replace(/[\r\n]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+        const cleanErp = (s: string) =>
+          String(s || '')
+            .replace(/\b\d{1,3}\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/gi, (_, val, unit) => {
+              const u = unit.toUpperCase() === 'GR' ? 'G' : unit.toUpperCase();
+              return `${val.replace('.', ',')}${u}`;
+            })
+            .replace(/\b(?:FD|CX|FARDO|FARDOS|CAIXA|CAIXAS|DISPLAY|DSP)\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
 
-  return {
-    ...item,
-    nome_ecommerce: stripPackTitle(item.nome_ecommerce),
-    nome_fabricante: stripPackTitle(item.nome_fabricante),
-    nome_erp: cleanErp(item.nome_erp),
-    descricao_linear: cleanDesc(item.descricao_linear),
-  };
-}
+        const cleanDesc = (s: string) =>
+          String(s || '')
+            .replace(/em\s+(?:fardo|caixa|display|embalagem\s+coletiva)\s+com\s+\d+\s+(?:pacotes?|unidades?|sach[eê]s?|latas?)\s+de\s+(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l))(?:\s*\([^)]*total[^)]*\))?/gi, 'em embalagem de $1')
+            .replace(/\s*\((?:peso\s+)?total\s+[^)]*\)/gi, '')
+            .replace(/[\r\n]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        return {
+          ...item,
+          nome_ecommerce: stripPackTitle(item.nome_ecommerce),
+          nome_fabricante: stripPackTitle(item.nome_fabricante),
+          nome_erp: cleanErp(item.nome_erp),
+          descricao_linear: cleanDesc(item.descricao_linear),
+        };
+      };
 
       const gJson = await gRes.json();
       const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       const parsed = JSON.parse(rawText);
       const cleanedItems = Array.isArray(parsed?.items)
         ? parsed.items.flatMap((it: Record<string, string>) => {
-            const input = prepared.find(row => row.codSig === it.codSig);
+            const input = prepared.find((row) => row.codSig === it.codSig);
             if (!input) return [];
             return [validateAiFields(sanitizeUnitOnlyResponseItem(it), input.erpDesc, input.erpMaxChars, input.grounding)];
           })
@@ -512,5 +1219,5 @@ function sanitizeUnitOnlyResponseItem(item: Record<string, string>) {
     }
   }
 
-  return jsonResp(request, 400, { error: 'Ação inválida. Use "enrich" ou "proxy-image".' });
+  return jsonResp(request, 400, { error: 'Ação inválida. Use "enrich", "search-photo" ou "proxy-image".' });
 });

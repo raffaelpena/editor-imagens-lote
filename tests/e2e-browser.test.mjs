@@ -604,6 +604,77 @@ function editorSuite(offline) {
     assert.deepEqual(result, ['', true, true, true, '']);
   });
 
+  test('Ficha ignora GTIN interno, expande siglas ERP, exibe selo resolução · loja e placeholder de página', async () => {
+    const result = await evaluate(`(async () => {
+      navFicha.click();
+      fichaBatchInput.value = '130999-1\\t10830\\tGN CAO SENIOR MP FRA&AR IN SC12KG';
+      fichaBtnAddLines.click();
+      const wait = async predicate => {
+        for (let i = 0; i < 100; i++) {
+          const val = predicate();
+          if (val) return val;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('Condição não atingida na Ficha');
+      };
+      const urlInput = await wait(() => fichaList.querySelector('[data-field=manualUrl]'));
+      const placeholder = urlInput.getAttribute('placeholder');
+      const googleHref = fichaList.querySelector('.ficha-photo-actions a').getAttribute('href');
+
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 320;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 320, 320);
+      ctx.fillStyle = '#2d7a47';
+      ctx.fillRect(40, 30, 240, 260);
+      ctx.fillStyle = '#e0a82e';
+      ctx.fillRect(55, 60, 210, 110);
+      const png = await new Promise(resolve => canvas.toBlob(resolve));
+      const blob = new Blob([png, new Uint8Array(2000)], { type: 'image/png' });
+      const imageUrl = 'https://example.org/guabi-12kg-1.png';
+
+      const originalFetch = window.fetch;
+      const seenRequests = [];
+      window.fetch = async url => {
+        seenRequests.push(String(url));
+        if (url === imageUrl) return new Response(blob);
+        if (String(url).includes('cobasi') && String(url).includes('/products/search/')) {
+          return Response.json([{
+            productName: 'Ração Guabi Natural Cães Sênior Mini e Pequeno Frango e Arroz Integral',
+            brand: 'Guabi Natural',
+            items: [{
+              ean: '7896048915818',
+              nameComplete: 'Ração Guabi Natural Cães Sênior Mini e Pequeno Frango e Arroz Integral 12 kg',
+              images: [{ imageUrl }],
+            }],
+          }]);
+        }
+        return new Response(null, { status: 404 });
+      };
+      try {
+        fichaList.querySelector('[data-action=search-photo]').click();
+        const originEl = await wait(() => fichaList.querySelector('.ficha-photo-origin'));
+        return {
+          placeholder,
+          noInternalGtinInGoogle: !googleHref.includes('10830'),
+          noEanRequest: !seenRequests.some(u => u.includes('alternateIds_Ean')),
+          originBadge: originEl.textContent.trim(),
+        };
+      } finally {
+        window.fetch = originalFetch;
+        fichaList.querySelector('[data-action=remove]').click();
+        navEditor.click();
+      }
+    })()`);
+    assert.deepEqual(result, {
+      placeholder: 'Colar URL da imagem ou página do produto...',
+      noInternalGtinInGoogle: true,
+      noEanRequest: true,
+      originBadge: '320×320px · Cobasi (Nome)',
+    });
+  });
+
   test('2. Multiple real images import with accurate natural dimensions', async () => {
     const doc = await cdp.send('DOM.getDocument', { depth: -1 }, sessionId);
     const { nodeId } = await cdp.send(

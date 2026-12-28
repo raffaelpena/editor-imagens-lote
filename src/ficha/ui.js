@@ -300,6 +300,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
               : 'badge-gray';
 
       const googleUrl = buildGoogleImagesUrl(item);
+      const safeFoundPageUrl =
+        typeof item.photoPageUrl === 'string' && /^https:\/\//i.test(item.photoPageUrl)
+          ? item.photoPageUrl
+          : '';
+      const dimsText =
+        item.photoWidth && item.photoHeight ? `${item.photoWidth}×${item.photoHeight}px` : '';
+      const originMeta = [dimsText, item.photoSource].filter(Boolean).join(' · ');
       const targetFilename = buildTargetPhotoFilename(item, session?.file?.type || 'image/jpeg');
 
       card.innerHTML = `
@@ -343,9 +350,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
 
             <div class="ficha-photo-meta" role="status">
               <span class="badge ${compatBadgeClass}">${escapeHtml(compatLabel)}</span>
-              ${item.photoSource ? `<small>${escapeHtml(item.photoSource)}</small>` : ''}
+              ${originMeta ? `<small class="ficha-photo-origin">${escapeHtml(originMeta)}</small>` : ''}
               ${['check', 'mismatch'].includes(item.photoStatus) && item.photoTitle ? `<small>${escapeHtml(item.photoTitle)}</small>` : ''}
-              ${item.photoWidth ? `<small>${item.photoWidth}×${item.photoHeight}px</small>` : ''}
               ${thumbSrc && photoQualityNotice(item.photoWidth, item.photoHeight)
                 ? `<small class="badge badge-amber">${escapeHtml(photoQualityNotice(item.photoWidth, item.photoHeight))}</small>` : ''}
               ${item.photoCompatDetails?.length ? `<small class="ficha-compat-detail">${escapeHtml(item.photoCompatDetails.join(' | '))}</small>` : ''}
@@ -360,10 +366,15 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
               }
               ${item.photoStatus === 'check' && thumbSrc ? '<button type="button" class="btn btn-secondary btn-xs" data-action="confirm-photo">Confirmar foto</button>' : ''}
               <a class="btn btn-secondary btn-xs" href="${googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
+              ${
+                safeFoundPageUrl && (!thumbSrc || item.photoStatus !== 'ok')
+                  ? `<a class="btn btn-ghost btn-xs" href="${escapeHtml(safeFoundPageUrl)}" target="_blank" rel="noopener noreferrer" data-role="found-page-link" title="Abrir página do produto localizada para copiar a imagem">Abrir página encontrada</a>`
+                  : ''
+              }
             </div>
 
             <div class="ficha-url-row">
-              <input type="url" class="ficha-url-input" data-field="manualUrl" aria-label="URL da imagem" placeholder="Colar URL da imagem..." />
+              <input type="url" class="ficha-url-input" data-field="manualUrl" aria-label="URL da imagem ou página do produto" placeholder="Colar URL da imagem ou página do produto..." />
               <button type="button" class="btn btn-secondary btn-xs" data-action="apply-url">Usar</button>
             </div>
 
@@ -518,6 +529,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
       item.photoUrl = res.photoUrl;
+      item.photoPageUrl = res.photoPageUrl || '';
       item.photoWidth = res.photoWidth;
       item.photoHeight = res.photoHeight;
       item.photoCompatLabel = res.photoCompatLabel;
@@ -530,7 +542,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         const upgraded = generateInitialFields(item.erpDescription, item.manufacturer, erpLimit, res.grounding);
         applyFieldsToItem(item, upgraded, erpLimit, { respectLocks: true });
       }
-      if (res.file) setSessionPhoto(item.id, res.file);
+      if (res.file) {
+        if (!item.photoWidth || !item.photoHeight) {
+          await setPhotoDimensions(item, res.file);
+        }
+        setSessionPhoto(item.id, res.file);
+      }
       await saveItem(item);
     } catch {
       if (manual() || !items.includes(item)) return;
@@ -939,7 +956,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const input = card.querySelector('input[data-field="manualUrl"]');
       const url = input?.value?.trim();
       if (!url) {
-        notify('Cole a URL da imagem primeiro.', 'warning');
+        notify('Cole a URL da imagem ou página do produto primeiro.', 'warning');
         return;
       }
       try {
@@ -952,8 +969,12 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
         item.photoDarkBackground = false;
         item.photoTitle = res.photoTitle;
         item.photoUrl = res.photoUrl;
+        item.photoPageUrl = res.photoPageUrl || '';
         item.photoWidth = res.photoWidth;
         item.photoHeight = res.photoHeight;
+        if (res.file && (!item.photoWidth || !item.photoHeight)) {
+          await setPhotoDimensions(item, res.file);
+        }
         item.photoCompatLabel = res.photoCompatLabel;
         item.photoCompatDetails = res.photoCompatDetails;
         setSessionPhoto(item.id, res.file);
@@ -1021,6 +1042,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoDarkBackground = false;
       item.photoTitle = res.photoTitle;
       item.photoUrl = '';
+      item.photoPageUrl = '';
       item.photoCompatLabel = res.photoCompatLabel;
       item.photoCompatDetails = [];
       await setPhotoDimensions(item, res.file);

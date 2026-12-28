@@ -595,10 +595,15 @@ export function parseBatchFichaLines(rawText) {
     const descParts = [];
 
     for (const token of nonEmpty) {
+      if (nonEmpty.length >= 2 && /^[—–-]+$/.test(token)) {
+        continue;
+      }
       if (!gtin && EAN_RE.test(token)) {
         gtin = token;
       } else if (!codSig && (SIG_RE.test(token) || (/^[A-Za-z0-9._-]{3,20}$/.test(token) && !/\s/.test(token) && descParts.length === 0 && nonEmpty.length >= 2))) {
         codSig = token;
+      } else if (codSig && !gtin && descParts.length === 0 && nonEmpty.length >= 3 && /^\d{3,7}$/.test(token)) {
+        gtin = token;
       } else {
         descParts.push(token);
       }
@@ -629,6 +634,7 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
     photoSource: '',
     photoTitle: '',
     photoUrl: '',
+    photoPageUrl: '',
     photoWidth: 0,
     photoHeight: 0,
     photoCompatLabel: '',
