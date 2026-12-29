@@ -15,6 +15,7 @@ import {
   applyFieldsToItem,
   getItemOverallStatus,
   buildFichaCsv,
+  buildDownloadReportCsv,
 } from './model.js';
 import { createFichaStorage } from './storage.js';
 import {
@@ -27,6 +28,7 @@ import {
   fetchImageViaEdgeProxy,
   enrichBatchWithAi,
   wrapManualFileForItem,
+  exportFichaPhotosZip,
 } from './service.js';
 
 export function setupFichaEcommerce({ navigate, notify, addFiles, download, listCatalogProducts, getAccessToken }) {
@@ -46,6 +48,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
   const searchingData = new Set();
   const webResults = new Map();
   let cancelBatch = false;
+  let baseZipFile = null;
 
   // Blobs/Files da sessão (NUNCA salvos no IndexedDB EditorImagensFicha)
   const sessionPhotos = new Map(); // itemId -> { file, objectUrl }
@@ -127,14 +130,14 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-import-grid">
             <div class="ficha-import-box">
               <div class="field-label">
-                <span>Colar itens em lote (<code>COD SIG | GTIN | Descrição ERP</code> — aceita Tab do Excel, <code>;</code> ou <code>|</code>)</span>
+                <span>Colar itens em lote (<code>COD SIG | GTIN | Descrição ERP [| URL Página]</code> — aceita Tab do Excel, <code>;</code> ou <code>|</code>)</span>
               </div>
               <textarea
                 id="fichaBatchInput"
                 class="code-area"
                 rows="4"
                 spellcheck="false"
-                placeholder="130240-0&#9;7891000248010&#9;CAT CHOW ADULTO CARNE 10,1KG&#10;130241-8&#9;7891000247945&#9;CAT CHOW ADULTO CARNE 10x1KG"
+                placeholder="000300-0&#9;7898256301674&#9;QUATREE GOURMET GATO FILHOTE 1KG&#9;https://www.petz.com.br/produto/...&#10;130240-0&#9;7891000248010&#9;CAT CHOW ADULTO CARNE 10,1KG"
               ></textarea>
               <div class="ficha-import-actions">
                 <button type="button" class="btn btn-primary btn-sm" id="fichaBtnAddLines">+ Adicionar linhas</button>
@@ -158,6 +161,27 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
             <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnSendAll">Enviar fotos p/ Editor</button>
             <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnExportCsv">Exportar CSV</button>
             <button type="button" class="btn btn-danger-ghost btn-sm" id="fichaBtnClear">Limpar</button>
+          </div>
+        </div>
+
+        <div class="ficha-zip-bar">
+          <div class="ficha-zip-options">
+            <label class="ficha-zip-check" title="Enquadra cada foto em 800×600 com fundo branco puro e respiro de 84%">
+              <input type="checkbox" id="fichaZipResize" checked />
+              <span>Padronizar 800×600 fundo branco (respiro 84%)</span>
+            </label>
+            <label class="btn btn-ghost btn-xs ficha-zip-picker" for="fichaBaseZipInput" title="Opcional: selecione um ZIP já pronto para mesclar com as novas fotos baixadas">
+              Mesclar ZIP base...
+            </label>
+            <input type="file" id="fichaBaseZipInput" accept=".zip,application/zip" class="hidden" />
+            <span class="ficha-zip-base-tag hidden" id="fichaBaseZipTag">
+              <span id="fichaBaseZipName"></span>
+              <button type="button" class="btn btn-ghost btn-xs" id="fichaBaseZipClear" title="Remover ZIP base">×</button>
+            </span>
+          </div>
+          <div class="ficha-zip-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnExportZip" title="Baixa as fotos prontas renomeadas como <COD_SIG>.jpg em um ZIP (mesclando com o ZIP base se selecionado)">Baixar ZIP fotos</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="fichaBtnDownloadReport" title="Baixa relatorio_download_sig.csv com status BAIXADA / PENDENTE_MANUAL e links">Relatório CSV</button>
           </div>
         </div>
 
@@ -200,6 +224,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     btnSendAll: q('fichaBtnSendAll'),
     btnExportCsv: q('fichaBtnExportCsv'),
     btnClear: q('fichaBtnClear'),
+    zipResize: q('fichaZipResize'),
+    baseZipInput: q('fichaBaseZipInput'),
+    baseZipTag: q('fichaBaseZipTag'),
+    baseZipName: q('fichaBaseZipName'),
+    baseZipClear: q('fichaBaseZipClear'),
+    btnExportZip: q('fichaBtnExportZip'),
+    btnDownloadReport: q('fichaBtnDownloadReport'),
     progressWrap: q('fichaProgressWrap'),
     progressLabel: q('fichaProgressLabel'),
     progressPct: q('fichaProgressPct'),
@@ -238,6 +269,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     dom.cntReady.textContent = readyCount;
     dom.cntAlert.textContent = alertCount;
     dom.btnExportCsv.disabled = items.length === 0;
+    dom.btnDownloadReport.disabled = items.length === 0;
+    dom.btnExportZip.disabled = items.length === 0 && !baseZipFile;
     dom.btnClear.disabled = items.length === 0;
 
     const filtered = enriched.filter(({ item, status }) => {
@@ -529,7 +562,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       item.photoSource = res.photoSource;
       item.photoTitle = res.photoTitle;
       item.photoUrl = res.photoUrl;
-      item.photoPageUrl = res.photoPageUrl || '';
+      item.photoPageUrl = res.photoPageUrl || item.photoPageUrl || '';
       item.photoWidth = res.photoWidth;
       item.photoHeight = res.photoHeight;
       item.photoCompatLabel = res.photoCompatLabel;
@@ -713,20 +746,28 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     dom.progressWrap.classList.remove('hidden');
 
     const counts = { confirmed: 0, review: 0, missing: 0, failed: 0 };
+    let completed = 0;
+    let cursor = 0;
+    const concurrency = Math.min(4, targets.length);
     try {
-      for (let i = 0; i < targets.length; i++) {
-        if (cancelBatch) break;
-        const it = targets[i];
-        dom.progressLabel.textContent = `Buscando (${i + 1}/${targets.length}): ${it.codSig || it.gtin || it.erpDescription}`;
-        await searchPhotoForSingle(it);
-        if (it.photoStatus === 'ok' && it.photoEvidence === 'gtin') counts.confirmed++;
-        if (it.photoStatus === 'check') counts.review++;
-        if (it.photoStatus === 'not_found') counts.missing++;
-        if (it.photoStatus === 'lookup_failed') counts.failed++;
-        const pct = Math.round(((i + 1) / targets.length) * 100);
-        dom.progressFill.style.width = `${pct}%`;
-        dom.progressPct.textContent = `${pct}%`;
-      }
+      const worker = async () => {
+        while (!cancelBatch) {
+          const idx = cursor++;
+          if (idx >= targets.length) break;
+          const it = targets[idx];
+          dom.progressLabel.textContent = `Buscando (${completed + 1}/${targets.length}): ${it.codSig || it.gtin || it.erpDescription}`;
+          await searchPhotoForSingle(it);
+          if (it.photoStatus === 'ok' && it.photoEvidence === 'gtin') counts.confirmed++;
+          if (it.photoStatus === 'check') counts.review++;
+          if (it.photoStatus === 'not_found') counts.missing++;
+          if (it.photoStatus === 'lookup_failed') counts.failed++;
+          completed++;
+          const pct = Math.round((completed / targets.length) * 100);
+          dom.progressFill.style.width = `${pct}%`;
+          dom.progressPct.textContent = `${pct}%`;
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
       notify(`${counts.confirmed} confirmadas pelo GTIN · ${counts.review} para conferir · ${counts.missing} sem foto · ${counts.failed} consultas incompletas.`,
         counts.confirmed > 0 ? 'success' : 'warning');
     } finally {
@@ -843,6 +884,88 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     const stamp = new Date().toISOString().slice(0, 10);
     download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `ficha-ecommerce-${stamp}.csv`);
     notify(`CSV exportado com ${items.length} ${items.length === 1 ? 'item' : 'itens'}!`, 'success');
+  });
+
+  dom.btnDownloadReport.addEventListener('click', () => {
+    if (!items.length) return;
+    const csv = buildDownloadReportCsv(items, sessionPhotos);
+    download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'relatorio_download_sig.csv');
+    notify(`Relatório de download exportado (${items.length} ${items.length === 1 ? 'item' : 'itens'})!`, 'success');
+  });
+
+  dom.baseZipInput.addEventListener('change', () => {
+    const file = dom.baseZipInput.files?.[0] || null;
+    baseZipFile = file;
+    if (file) {
+      dom.baseZipName.textContent = `Base: ${file.name}`;
+      dom.baseZipTag.classList.remove('hidden');
+      notify(`ZIP base selecionado para mesclagem: ${file.name}`, 'info');
+    } else {
+      dom.baseZipTag.classList.add('hidden');
+    }
+    render();
+  });
+
+  dom.baseZipClear.addEventListener('click', () => {
+    baseZipFile = null;
+    dom.baseZipInput.value = '';
+    dom.baseZipTag.classList.add('hidden');
+    render();
+  });
+
+  dom.btnExportZip.addEventListener('click', async () => {
+    if (isSearchingBatch) {
+      notify('Aguarde a operação em andamento terminar.', 'info');
+      return;
+    }
+    const ready = items.filter(
+      (it) => ['ok', 'check'].includes(it.photoStatus) && (sessionPhotos.has(it.id) || Boolean(it.photoUrl))
+    );
+    if (!ready.length && !baseZipFile) {
+      notify('Nenhuma foto pronta para gerar o ZIP.', 'warning');
+      return;
+    }
+    isSearchingBatch = true;
+    dom.btnExportZip.disabled = true;
+    dom.progressWrap.classList.remove('hidden');
+    dom.progressLabel.textContent = 'Preparando ZIP de fotos...';
+    dom.progressFill.style.width = '0%';
+    dom.progressPct.textContent = '0%';
+    try {
+      const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
+      const result = await exportFichaPhotosZip(items, sessionPhotos, {
+        resizeEnabled: Boolean(dom.zipResize.checked),
+        width: 800,
+        height: 600,
+        padMargin: 8,
+        baseZipFile,
+        includeCheck: true,
+        accessToken: token,
+        onProgress: (done, total, it) => {
+          const pct = Math.round((done / Math.max(1, total)) * 100);
+          dom.progressLabel.textContent = `Padronizando (${done}/${total}): ${it.codSig || it.gtin || 'foto'}`;
+          dom.progressFill.style.width = `${pct}%`;
+          dom.progressPct.textContent = `${pct}%`;
+        },
+      });
+      if (result.totalCount === 0) {
+        notify('Não foi possível empacotar nenhuma foto no ZIP.', 'warning');
+        return;
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const zipName = baseZipFile ? 'imagens-completo-por-sig.zip' : `fotos-ficha-sig-${stamp}.zip`;
+      download(result.blob, zipName);
+      const summary = result.baseCount
+        ? `ZIP consolidado gerado: ${result.baseCount} do ZIP base + ${result.addedCount} novas = ${result.totalCount} fotos!`
+        : `ZIP gerado com ${result.addedCount} ${result.addedCount === 1 ? 'foto' : 'fotos'}!`;
+      notify(result.failedCount ? `${summary} (${result.failedCount} falharam)` : summary, 'success');
+    } catch (err) {
+      notify(err?.message || 'Erro ao gerar ZIP de fotos.', 'warning');
+    } finally {
+      isSearchingBatch = false;
+      render();
+      setTimeout(() => dom.progressWrap.classList.add('hidden'), 1500);
+    }
   });
 
   dom.btnClear.addEventListener('click', async () => {

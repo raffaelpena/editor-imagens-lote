@@ -46,9 +46,11 @@ const VTEX_CASCADE_STORES = [
   { name: 'Cobasi', base: 'https://www.cobasi.com.br' },
   { name: 'American Pet', base: 'https://www.americanpet.com.br' },
   { name: 'Atacadão', base: 'https://www.atacadao.com.br' },
-  { name: 'Dr. Hato', base: 'https://www.drhato.com.br' },
+  { name: 'Dr. Hato', base: 'https://petshop.drhato.com.br' },
   { name: 'Polipet', base: 'https://www.polipet.com.br' },
   { name: 'Agrosolo', base: 'https://www.agrosolo.com.br' },
+  { name: 'Farmácia Indiana', base: 'https://www.farmaciaindiana.com.br' },
+  { name: "Dog's Day", base: 'https://www.dogsday.com.br' },
   { name: 'Savegnago', base: 'https://www.savegnago.com.br' },
   { name: 'Bistek', base: 'https://www.bistek.com.br' },
 ];
@@ -56,8 +58,8 @@ const VTEX_CASCADE_STORES = [
 const VTEX_PRIORITY_GROUPS = [
   [VTEX_CASCADE_STORES[0]],
   [VTEX_CASCADE_STORES[1], VTEX_CASCADE_STORES[2]],
-  [VTEX_CASCADE_STORES[3], VTEX_CASCADE_STORES[4]],
-  [VTEX_CASCADE_STORES[5], VTEX_CASCADE_STORES[6], VTEX_CASCADE_STORES[7]],
+  [VTEX_CASCADE_STORES[3], VTEX_CASCADE_STORES[4], VTEX_CASCADE_STORES[5]],
+  [VTEX_CASCADE_STORES[6], VTEX_CASCADE_STORES[7], VTEX_CASCADE_STORES[8], VTEX_CASCADE_STORES[9]],
 ];
 
 const TRUSTED_SERPER_DOMAINS = [
@@ -96,6 +98,12 @@ const HOST_LABELS: Record<string, string> = {
   'casadoprodutor.com.br': 'Casa do Produtor',
   'metaonline.com.br': 'Meta Online',
   'nutri.vet.br': 'Nutri.Vet',
+  'quatreepet.com.br': 'Quatree Oficial',
+  'farmaciaindiana.com.br': 'Farmácia Indiana',
+  'dogsday.com.br': "Dog's Day",
+  'shopcao.com.br': 'Shop Cão',
+  'empirepet.com.br': 'Empire Pet',
+  'lupipet.com.br': 'Lupi Pet',
 };
 
 function resolveCorsOrigin(req: Request): string {
@@ -777,10 +785,13 @@ Deno.serve(async (request) => {
     const cleanEan = validEan ? rawGtin : '';
     const erpDesc = typeof body.erpDesc === 'string' ? body.erpDesc.trim().slice(0, 240) : '';
     const unitWeight = typeof body.unitWeight === 'string' ? body.unitWeight.trim().slice(0, 40) : '';
+    const rawPageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim() : '';
+    const validPageCheck = rawPageUrl ? validateProxyImageUrl(rawPageUrl) : { ok: false, url: '' };
+    const hintPageUrl = validPageCheck.ok && validPageCheck.url ? validPageCheck.url : '';
     const expandedQuery = expandErpForSearch(erpDesc);
     const vtexQueries = buildVtexSearchQueries(erpDesc, unitWeight);
 
-    if (!cleanEan && expandedQuery.length < 3) {
+    if (!cleanEan && expandedQuery.length < 3 && !hintPageUrl) {
       return jsonResp(request, 400, { error: 'Informe um GTIN válido ou a descrição do produto.' });
     }
 
@@ -799,6 +810,66 @@ Deno.serve(async (request) => {
           expandedQuery,
           validEan,
         });
+      }
+    }
+
+    // Página de referência informada na planilha (ex.: 4ª coluna URL_PAGINA -> Quatree Oficial, Cobasi, etc.)
+    if (hintPageUrl) {
+      try {
+        const hop = await fetchWithValidatedRedirects(hintPageUrl, { timeoutMs: 8000 });
+        if (hop.ok && hop.response?.ok) {
+          const ct = (hop.response.headers.get('content-type') || '').toLowerCase();
+          const hostLabel = formatHostLabel(hop.finalUrl || hintPageUrl);
+          if (ct.startsWith('image/')) {
+            return jsonResp(request, 200, {
+              candidates: [{
+                imageUrl: hop.finalUrl || hintPageUrl,
+                productTitle: expandedQuery || erpDesc,
+                source: `${hostLabel} (Página)`,
+                pageUrl: hintPageUrl,
+                width: 0,
+                height: 0,
+                exact: false,
+                skuTitleVerified: false,
+                sharedImages: [],
+              }],
+              grounding: null,
+              expandedQuery,
+              validEan,
+            });
+          }
+          if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+            const bytes = await hop.response.arrayBuffer();
+            if (bytes.byteLength <= MAX_HTML_BYTES) {
+              const html = new TextDecoder('utf-8').decode(bytes);
+              const extracted = extractProductImageFromHtml(html, hop.finalUrl || hintPageUrl, {
+                gtin: cleanEan,
+                requireAllowlist: true,
+                descHint: expandedQuery || erpDesc,
+              });
+              if (extracted.imageUrl) {
+                return jsonResp(request, 200, {
+                  candidates: extracted.candidates.slice(0, 4).map((imageUrl: string) => ({
+                    imageUrl,
+                    productTitle: extracted.title || expandedQuery || erpDesc,
+                    source: `${hostLabel} (Página)`,
+                    pageUrl: hop.finalUrl || hintPageUrl,
+                    width: 0,
+                    height: 0,
+                    exact: false,
+                    skuTitleVerified: false,
+                    sharedImages: [],
+                  })),
+                  grounding: null,
+                  expandedQuery,
+                  validEan,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Segue para próximos níveis da cascata
       }
     }
 
@@ -1045,9 +1116,11 @@ Deno.serve(async (request) => {
         const encoding = /charset=(?:iso-8859-1|windows-1252|latin1)/i.test(ct) ? 'windows-1252' : 'utf-8';
         const html = new TextDecoder(encoding).decode(htmlBytes);
         const cleanGtin = typeof body.gtin === 'string' && isValidEan(body.gtin) ? body.gtin.trim() : '';
+        const descHint = typeof body.descHint === 'string' ? body.descHint.trim().slice(0, 180) : '';
         const extracted = extractProductImageFromHtml(html, hop.finalUrl || check.url, {
           gtin: cleanGtin,
           requireAllowlist: true,
+          descHint,
         });
 
         if (!extracted.candidates.length) {

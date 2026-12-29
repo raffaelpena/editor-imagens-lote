@@ -64,7 +64,7 @@ export function formatUnitMeasure(baseAmount, kind = 'mass') {
 }
 
 const MULTIPACK_RE =
-  /(^|[^a-z0-9])(?:(?:sc|fd|cx|pct|disp|dsp|fardo|caixa|display)\s*)?(?:\d{1,3}\s*[x×]\s*)+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)\b/i;
+  /(^|[^a-z0-9])(?:(?:sc|fd|cx|pct|disp|dsp|fardo|caixa|display)\s*)?(?:\d{1,3}\s*[x×]\s*)+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)?\b/i;
 
 const PROMO_WEIGHT_RE =
   /(^|[^a-z0-9])(?:(?:sc|fd|cx|pct|disp|dsp|saco)\s*)?(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)?\s*\+\s*(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)\b(?:\s*(?:gratis|promo))?/i;
@@ -85,8 +85,9 @@ export function extractUnitWeights(erpDesc, explicitUnitWeight = '') {
   const mMulti = s.match(MULTIPACK_RE);
   if (mMulti) {
     const val = parseDecimal(mMulti[2]);
-    const kind = measureKind(mMulti[3]);
-    const base = toBaseAmount(val, mMulti[3]);
+    const rawUnit = mMulti[3] || (val > 0 && val <= 30 ? 'kg' : 'g');
+    const kind = measureKind(rawUnit);
+    const base = toBaseAmount(val, rawUnit);
     const label = formatUnitMeasure(base, kind);
     if (base > 0) {
       return {
@@ -145,6 +146,22 @@ export function extractUnitWeights(erpDesc, explicitUnitWeight = '') {
     }
   }
 
+  // Peso abreviado sem unidade no fim da descrição ERP (ex.: "QUATREE SUPREME GATO CASTRADO FRANGO 15")
+  const mTrailingKg = s.match(/\b(10|10[.,]1|12|15|20|25)\s*$/);
+  if (mTrailingKg) {
+    const base = toBaseAmount(parseDecimal(mTrailingKg[1]), 'kg');
+    const label = formatUnitMeasure(base, 'mass');
+    return {
+      hasMeasure: true,
+      isMultipack: false,
+      isPromo: false,
+      kind: 'mass',
+      unitWeight: label,
+      acceptedWeights: [label],
+      acceptedAmounts: [base],
+    };
+  }
+
   if (explicitUnitWeight && String(explicitUnitWeight).trim() && explicitUnitWeight !== erpDesc) {
     return extractUnitWeights(String(explicitUnitWeight), '');
   }
@@ -190,6 +207,7 @@ const SINGLE_TOKEN_EXPANSIONS = Object.freeze({
   FILH: 'Filhotes',
   FHT: 'Filhotes',
   CAST: 'Castrados',
+  CASTR: 'Castrados',
   CST: 'Castrados',
   TD: 'Todas as Racas',
   TDTM: 'Todas as Racas',
@@ -242,7 +260,14 @@ export function expandErpForSearch(erpDesc) {
   let s = stripAccents(erpDesc).trim();
   if (!s) return '';
 
-  // 1. Substituir multipacks, embalagens promocionais e pesos colados (ex.: FD4X2,5KG, CX18X100G, SC12KG, 15KG+1,5KG)
+  // 1. Substituir multipacks, embalagens promocionais e pesos colados (ex.: FD4X2,5KG, CX18X100G, SC12KG, 15KG+1,5KG, 10,1KG (10x1,01))
+  s = s.replace(/\b\d+(?:[.,]\d+)?\s*KG\s*\(\s*\d{1,3}\s*[xX×]\s*(\d+(?:[.,]\d+)?)\s*(?:KG|G)?\s*\)/gi, (_, unitVal) => {
+    const v = parseDecimal(unitVal);
+    const base = toBaseAmount(v, v <= 30 ? 'kg' : 'g');
+    const label = formatUnitMeasure(base, 'mass');
+    return ` __W_${label}__ `;
+  });
+
   s = s.replace(
     /(^|[^A-Za-z0-9])(?:(?:SC|FD|CX|PCT|DISP|DSP|FARDO|CAIXA|DISPLAY)\s*)?(?:\d{1,3}\s*[xX×]\s*)+(\d+(?:[.,]\d+)?)\s*(KG|KILOS?|GR|G|ML|LT|L)\b/gi,
     (_, lead, valStr, unitStr) => {
@@ -276,6 +301,14 @@ export function expandErpForSearch(erpDesc) {
       return `${lead} __W_${label}__ `;
     }
   );
+
+  // Se não houve peso explícito com unidade, converte sufixo numérico de sacaria (ex.: "... FRANGO 15" -> "15kg")
+  if (!/__W_/.test(s)) {
+    s = s.replace(/\b(10|10[.,]1|12|15|20|25)\s*$/, (_, valStr) => {
+      const label = formatUnitMeasure(toBaseAmount(parseDecimal(valStr), 'kg'), 'mass');
+      return `__W_${label}__`;
+    });
+  }
 
   // Remover contagens logísticas residuais como "CX 6UN", "CX C/12", "FD 10UN"
   s = s.replace(/\b(?:CX|FD|DISP|DSP|PCT)\s*(?:C\/\s*|COM\s*)?\d+\s*(?:UN|UND|UNID|UNIDADES)?\b/gi, ' ');
@@ -365,6 +398,11 @@ export function expandErpForSearch(erpDesc) {
       i += 1;
       continue;
     }
+    if (u0 === 'BAT' && u1 === 'DOCE') {
+      out.push('Batata Doce');
+      i += 1;
+      continue;
+    }
 
     // Remover embalagens de atacado
     if (WHOLESALE_PACK_TOKENS.has(u0)) {
@@ -445,7 +483,7 @@ function extractMeasuresFromTitle(text) {
 
 function amountsClose(a, b) {
   if (!a || !b) return false;
-  return Math.abs(a - b) <= Math.max(5, Math.round(Math.max(a, b) * 0.005));
+  return Math.abs(a - b) <= Math.max(20, Math.round(Math.max(a, b) * 0.02));
 }
 
 const SEARCH_STOPWORDS = new Set([

@@ -14,7 +14,9 @@ import {
   generateInitialFields,
   getItemOverallStatus,
   buildFichaCsv,
+  buildDownloadReportCsv,
 } from '../src/ficha/model.js';
+import { buildZipBlob, readZipEntries, mergeZipEntries } from '../src/core/zip-builder.js';
 import { validateProxyImageUrl, extractProductImageFromHtml, fetchWithValidatedRedirects } from '../src/ficha/ssrf-guard.js';
 import { isValidEan, expandErpForSearch, extractUnitWeights, selectVtexSku } from '../src/ficha/query-expander.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
@@ -1006,4 +1008,137 @@ test('Edge Function search-photo (cascata 4 níveis) + proxy-image HTML funciona
   assert.equal(manualPagePhoto.photoSource, 'American Pet (URL manual)');
   assert.equal(manualPagePhoto.photoUrl, 'https://americanpet.vtexassets.com/arquivos/ids/777/bifinho-60g.jpg');
   assert.equal(manualPagePhoto.file.name, '99887-1.jpg');
+});
+
+test('expansor ERP Quatree/Hot Cat, tolerância 2%, novas lojas e fallback <img> sem og:image', () => {
+  assert.equal(
+    expandErpForSearch('QUATREE SUPREME GATO CASTR SALMAO BAT. DOCE 3KG'),
+    'Quatree Supreme Gato Castrados Salmao Batata Doce 3kg'
+  );
+  assert.equal(extractUnitWeights('QUATREE SUPREME GATO CASTRADO 10,1KG (10x1,01)').unitWeight, '1,01kg');
+  assert.equal(extractUnitWeights('QUATREE SUPREME GATO CASTRADO FRANGO 15').unitWeight, '15kg');
+
+  // Tolerância 2%: SKU 1kg casa com 1,01kg e 10kg casa com 10,1kg
+  const vtexQuatree = [
+    {
+      productName: 'Ração Quatree Supreme Gatos Castrados Frango e Batata Doce',
+      brand: 'Quatree',
+      items: [
+        {
+          ean: '7898256309999',
+          name: '1 kg',
+          nameComplete: 'Ração Quatree Supreme Gatos Castrados Frango e Batata Doce 1 kg',
+          images: [{ imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/801/1kg-1.jpg' }],
+        },
+        {
+          ean: '7898256309998',
+          name: '10 kg',
+          nameComplete: 'Ração Quatree Supreme Gatos Castrados Frango e Batata Doce 10 kg',
+          images: [{ imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/802/10kg-1.jpg' }],
+        },
+      ],
+    },
+  ];
+  const pick101 = selectVtexSku(vtexQuatree, {
+    gtin: '3000003059521',
+    erpDesc: 'QUATREE SUPREME GATO CASTRADO 10,1KG (10x1,01)',
+  });
+  assert.ok(pick101);
+  assert.equal(pick101.sku.name, '1 kg');
+
+  const pick10 = selectVtexSku(vtexQuatree, {
+    gtin: '—',
+    erpDesc: 'QUATREE SUPREME GATO CASTRADO 10,1KG',
+  });
+  assert.ok(pick10);
+  assert.equal(pick10.sku.name, '10 kg');
+
+  // Novas lojas na allowlist anti-SSRF
+  for (const u of [
+    'https://quatreepet.com.br/catalogo/quatree-snacks-bifinhos-sabor-carne',
+    'https://www.farmaciaindiana.com.br/petisco-quatree/p',
+    'https://www.dogsday.com.br/quatree/p',
+    'https://shopcao.com.br/products/hot-dog',
+    'https://www.empirepet.com.br/racao-hot-cat',
+    'https://www.lupipet.com.br/racao-quatree',
+    'https://cdn.shopify.com/s/files/1/0001/hot-dog.jpg',
+  ]) {
+    assert.equal(validateProxyImageUrl(u).ok, true, `Deveria aceitar ${u}`);
+  }
+
+  // Fallback <img> em página sem og:image (ex.: catálogo Quatree Oficial)
+  const manufacturerHtml = `
+    <html>
+      <head><title>Quatree Snacks Bifinhos Sabor Carne</title></head>
+      <body>
+        <img src="/assets/logo.png" />
+        <img src="/uploads/catalogo/quatree-snacks-bifinhos-carne-60g.webp" />
+      </body>
+    </html>
+  `;
+  const extracted = extractProductImageFromHtml(
+    manufacturerHtml,
+    'https://quatreepet.com.br/catalogo/quatree-snacks-bifinhos-sabor-carne',
+    { descHint: 'QUATREE SNACKS BIFINHOS CARNE 60GR' }
+  );
+  assert.equal(
+    extracted.imageUrl,
+    'https://quatreepet.com.br/uploads/catalogo/quatree-snacks-bifinhos-carne-60g.webp'
+  );
+});
+
+test('parseBatchFichaLines aceita 4ª coluna URL (e 5 colunas com fonte) e buildDownloadReportCsv gera relatório SIG', () => {
+  const rows = parseBatchFichaLines([
+    'COD_SIG\tGTIN\tDESCRICAO\tFONTE\tURL',
+    '000300-0\t7898256301674\tQUATREE GOURMET GATO FILHOTE 1KG\tPetz\thttps://www.petz.com.br/produto/racao-quatree',
+    '000326-3\t7898256301179\tQUATREE SNACKS BIFINHOS CARNE 60GR\thttps://quatreepet.com.br/catalogo/quatree-snacks-bifinhos-sabor-carne',
+  ].join('\n'));
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].codSig, '000300-0');
+  assert.equal(rows[0].erpDescription, 'QUATREE GOURMET GATO FILHOTE 1KG');
+  assert.equal(rows[0].photoPageUrl, 'https://www.petz.com.br/produto/racao-quatree');
+  assert.equal(rows[1].codSig, '000326-3');
+  assert.equal(rows[1].photoPageUrl, 'https://quatreepet.com.br/catalogo/quatree-snacks-bifinhos-sabor-carne');
+
+  const okItem = createFichaItem(rows[0]);
+  okItem.photoStatus = 'ok';
+  okItem.photoSource = 'Cobasi (EAN)';
+  okItem.photoUrl = 'https://cobasi.vteximg.com.br/arquivos/ids/1/foto.jpg';
+  okItem.photoWidth = 800;
+  okItem.photoHeight = 600;
+
+  const pendingItem = createFichaItem(rows[1]);
+  pendingItem.photoStatus = 'not_found';
+  pendingItem.photoCompatLabel = 'Bloqueado por Cloudflare';
+
+  const csv = buildDownloadReportCsv([okItem, pendingItem]);
+  assert.ok(csv.startsWith('\uFEFF"COD_SIG";"GTIN";"DESCRICAO";"STATUS";"ORIGEM";"URL_IMAGEM";"URL_PAGINA_MANUAL";"DETALHE"'));
+  assert.match(csv, /"000300-0";.*"BAIXADA";"Cobasi \(EAN\)"/);
+  assert.match(csv, /"000326-3";.*"PENDENTE_MANUAL";"-";"";"https:\/\/quatreepet\.com\.br\/catalogo\/quatree-snacks-bifinhos-sabor-carne"/);
+});
+
+test('readZipEntries e mergeZipEntries leem ZIP (STORE e DEFLATE) e mesclam sem duplicar', async () => {
+  const baseBlob = buildZipBlob([
+    { name: '000100-0.jpg', data: new Uint8Array([1, 2, 3, 4]) },
+    { name: '000200-0.jpg', data: new Uint8Array([5, 6, 7, 8]) },
+  ]);
+  const parsed = await readZipEntries(baseBlob);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, '000100-0.jpg');
+  assert.deepEqual(Array.from(parsed[0].data), [1, 2, 3, 4]);
+
+  const merged = mergeZipEntries(parsed, [
+    { name: '000200-0.jpg', data: new Uint8Array([9, 9, 9]) }, // já existe na base -> ignorado
+    { name: '000300-0.jpg', data: new Uint8Array([10, 11, 12]) },
+  ]);
+  assert.equal(merged.baseCount, 2);
+  assert.equal(merged.addedCount, 1);
+  assert.equal(merged.entries.length, 3);
+  assert.deepEqual(
+    merged.entries.map((e) => e.name),
+    ['000100-0.jpg', '000200-0.jpg', '000300-0.jpg']
+  );
+  // Preserva os bytes originais da base para 000200-0.jpg
+  assert.deepEqual(Array.from(merged.entries[1].data), [5, 6, 7, 8]);
 });

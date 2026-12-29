@@ -560,9 +560,12 @@ export function applyFieldsToItem(item, nextFields, erpLimit = DEFAULT_ERP_NAME_
 
 /**
  * Faz o parse de linhas coladas do Excel/planilha no formato:
- *   COD SIG | GTIN | Descrição ERP
- * Também aceita variações de ordem (GTIN | COD SIG | Descrição) ou separadores (Tab, ;, |).
+ *   COD SIG | GTIN | Descrição ERP [| URL Página]
+ * Também aceita variações de ordem (GTIN | COD SIG | Descrição), 5 colunas com fonte antes da URL,
+ * ou separadores (Tab, ;, |).
  */
+const SOURCE_COLUMN_HINT_RE = /^(?:petz|petlove|cobasi|quatree\s+oficial|american\s+pet|dr\.?\s*hato|polipet|agrosolo|atacad[aã]o|farm[aá]cia\s+indiana|dog'?s?\s*day|shop\s*c[aã]o|empire\s+pet|lupi\s+pet|savegnago|bistek|granplus|biofresh|purina)$/i;
+
 export function parseBatchFichaLines(rawText) {
   const lines = String(rawText || '').split(/\r?\n/);
   const rows = [];
@@ -586,19 +589,22 @@ export function parseBatchFichaLines(rawText) {
     if (nonEmpty.length === 0) continue;
 
     // Pular cabeçalhos comuns
-    if (/^(status|cod\s*sig|codigo\s*sig|gtin|ean|produto|descricao|descrição)$/i.test(nonEmpty[0])) {
+    if (/^(status|cod[\s_]*sig|codigo[\s_]*sig|gtin|ean|produto|descricao|descrição)$/i.test(nonEmpty[0])) {
       continue;
     }
 
     let codSig = '';
     let gtin = '';
+    let photoPageUrl = '';
     const descParts = [];
 
     for (const token of nonEmpty) {
       if (nonEmpty.length >= 2 && /^[—–-]+$/.test(token)) {
         continue;
       }
-      if (!gtin && EAN_RE.test(token)) {
+      if (!photoPageUrl && /^https?:\/\/\S+$/i.test(token)) {
+        photoPageUrl = token;
+      } else if (!gtin && EAN_RE.test(token)) {
         gtin = token;
       } else if (!codSig && (SIG_RE.test(token) || (/^[A-Za-z0-9._-]{3,20}$/.test(token) && !/\s/.test(token) && descParts.length === 0 && nonEmpty.length >= 2))) {
         codSig = token;
@@ -609,16 +615,21 @@ export function parseBatchFichaLines(rawText) {
       }
     }
 
+    // Se a linha trouxe URL de referência + coluna de nome da loja (ex.: 5 colunas), remove a coluna da loja da descrição ERP
+    if (photoPageUrl && descParts.length >= 2 && SOURCE_COLUMN_HINT_RE.test(descParts[descParts.length - 1])) {
+      descParts.pop();
+    }
+
     const erpDescription = descParts.join(' ').trim();
     if (!codSig && !gtin && !erpDescription) continue;
 
-    rows.push({ codSig, gtin, erpDescription });
+    rows.push({ codSig, gtin, erpDescription, photoPageUrl });
   }
 
   return rows;
 }
 
-export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', manufacturer = '', catalogProductId = null }, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
+export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', manufacturer = '', catalogProductId = null, photoPageUrl = '' }, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
   const fields = generateInitialFields(erpDescription, manufacturer, erpLimit);
   return {
     id: typeof globalThis.crypto?.randomUUID === 'function'
@@ -634,7 +645,7 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
     photoSource: '',
     photoTitle: '',
     photoUrl: '',
-    photoPageUrl: '',
+    photoPageUrl: cleanText(photoPageUrl),
     photoWidth: 0,
     photoHeight: 0,
     photoCompatLabel: '',
@@ -697,6 +708,49 @@ export function buildFichaCsv(items) {
         it.wmsRule,
         it.photoCompatLabel || it.photoStatus,
         it.photoUrl,
+      ]
+        .map(csvCell)
+        .join(';')
+    );
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+/**
+ * Gera o relatório CSV de download de fotos por Código SIG (UTF-8 BOM, separador ";"),
+ * compatível com o padrão do script `baixar_faltantes_sig.py` (BAIXADA vs PENDENTE_MANUAL).
+ */
+export function buildDownloadReportCsv(items, sessionPhotoIds = null) {
+  const header = [
+    'COD_SIG',
+    'GTIN',
+    'DESCRICAO',
+    'STATUS',
+    'ORIGEM',
+    'URL_IMAGEM',
+    'URL_PAGINA_MANUAL',
+    'DETALHE',
+  ];
+  const lines = [header.map(csvCell).join(';')];
+  for (const it of items) {
+    const hasPhoto = Boolean(it.photoUrl || (sessionPhotoIds && sessionPhotoIds.has(it.id)));
+    const downloaded = hasPhoto && ['ok', 'check'].includes(it.photoStatus);
+    const status = downloaded ? 'BAIXADA' : 'PENDENTE_MANUAL';
+    const fileLabel = `${(it.codSig || it.gtin || 'produto').replace(/[^A-Za-z0-9._-]+/g, '_')}.jpg`;
+    const dims = it.photoWidth && it.photoHeight ? ` (${it.photoWidth}x${it.photoHeight})` : '';
+    const detail = downloaded
+      ? `${fileLabel}${dims}${it.photoStatus === 'check' ? ' — conferir' : ''}`
+      : it.photoCompatDetails?.[0] || it.photoCompatLabel || 'Pendente manual; abrir link no navegador.';
+    lines.push(
+      [
+        it.codSig || '',
+        it.gtin || '',
+        it.erpDescription || it.ecommerceName || '',
+        status,
+        it.photoSource || '-',
+        it.photoUrl || '',
+        it.photoPageUrl || '',
+        detail,
       ]
         .map(csvCell)
         .join(';')

@@ -21,6 +21,12 @@ export const ALLOWED_DOMAIN_FAMILIES = Object.freeze([
   'biofreshpet.com.br',
   'purina.com.br',
   'jauserve.com.br',
+  'quatreepet.com.br',
+  'farmaciaindiana.com.br',
+  'dogsday.com.br',
+  'shopcao.com.br',
+  'empirepet.com.br',
+  'lupipet.com.br',
 ]);
 
 export const ALLOWED_EXACT_HOSTS = Object.freeze([
@@ -29,6 +35,7 @@ export const ALLOWED_EXACT_HOSTS = Object.freeze([
   'images.openfoodfacts.org',
   'images.openpetfoodfacts.org',
   'http2.mlstatic.com',
+  'cdn.shopify.com',
 ]);
 
 export const ALLOWED_SUFFIX_HOSTS = Object.freeze([
@@ -190,7 +197,7 @@ function extractMetaContent(html, attrName, attrValues) {
  *
  * Filtra apenas URLs de imagem válidas e autorizadas pela allowlist anti-SSRF.
  */
-export function extractProductImageFromHtml(html, baseUrl = '', { gtin = '', requireAllowlist = true } = {}) {
+export function extractProductImageFromHtml(html, baseUrl = '', { gtin = '', requireAllowlist = true, descHint = '' } = {}) {
   const source = String(html || '');
   if (!source) return { imageUrl: '', candidates: [], title: '' };
 
@@ -206,12 +213,38 @@ export function extractProductImageFromHtml(html, baseUrl = '', { gtin = '', req
     }
   }
 
+  const badAssetRe = /(?:^|[\/_.-])(?:logo|favicon|icon|sprite|banner|avatar|whatsapp|facebook|instagram)(?:[\/_.-]|$)|\.svg(?:\?|$)/i;
+
   const metaImages = [
     ...extractMetaContent(source, 'property', ['og:image:secure_url', 'og:image', 'og:image:url']),
     ...extractMetaContent(source, 'name', ['og:image', 'twitter:image', 'twitter:image:src']),
   ]
     .map((u) => normalizeRetailImageUrl(u, baseUrl))
-    .filter(Boolean);
+    .filter((u) => u && !/(?:^|[\/_.-])(?:logo|favicon)(?:[\/_.-]|$)/i.test(u));
+
+  // Fallback <img> para sites de fabricantes sem JSON-LD/og:image (ex.: quatreepet.com.br)
+  const hintTokens = String(descHint || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .match(/[a-z0-9]{4,}/g)
+    ?.filter((t) => !['racao', 'gatos', 'caes', 'snacks', 'para', 'adultos'].includes(t)) || [];
+  const scoredImgTags = [];
+  for (const [, rawSrc] of source.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)) {
+    const normalized = normalizeRetailImageUrl(rawSrc, baseUrl);
+    if (!normalized) continue;
+    const lower = normalized.toLowerCase();
+    if (badAssetRe.test(lower)) continue;
+    if (!/\.(?:jpe?g|png|webp)(?:\?|$)/i.test(lower)) continue;
+    let score = 0;
+    for (const tk of hintTokens) {
+      if (lower.includes(tk)) score += 10;
+    }
+    if (/(?:produto|product|catalogo|pack|uploads|vtex)/i.test(lower)) score += 5;
+    if (score >= 5) scoredImgTags.push({ url: normalized, score });
+  }
+  scoredImgTags.sort((a, b) => b.score - a.score);
+  const imgTagCandidates = scoredImgTags.map((s) => s.url);
 
   if (!titles.length) {
     const ogTitle =
@@ -227,7 +260,7 @@ export function extractProductImageFromHtml(html, baseUrl = '', { gtin = '', req
 
   const combined = [];
   const seen = new Set();
-  for (const candidate of [...rankedJsonLd, ...rankedMeta]) {
+  for (const candidate of [...rankedJsonLd, ...rankedMeta, ...imgTagCandidates]) {
     if (seen.has(candidate)) continue;
     if (requireAllowlist && !validateProxyImageUrl(candidate).ok) continue;
     seen.add(candidate);

@@ -1908,6 +1908,53 @@ input[type="color"] {
   color: var(--text-muted);
 }
 
+.ficha-zip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.ficha-zip-options,
+.ficha-zip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ficha-zip-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ficha-zip-picker {
+  border: 1px dashed var(--border-strong);
+  cursor: pointer;
+}
+
+.ficha-zip-base-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
 .photo-preview-controls { padding: 10px 16px; border-top: 1px solid var(--border); }
 .photo-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .photo-preview-actions + .photo-preview-actions { margin-top: 6px; }

@@ -11,7 +11,8 @@ import {
   isLowResolution,
   isPlaceholderImage,
 } from '../core/image-fetcher.js';
-import { hasStudioEdges, hasUniformDarkEdges } from '../core/image-processor.js';
+import { hasStudioEdges, hasUniformDarkEdges, processImageToBytes } from '../core/image-processor.js';
+import { buildZipBlob, readZipEntries, mergeZipEntries } from '../core/zip-builder.js';
 import { checkPhotoCompatibility } from './wms-rules.js';
 import { isValidEan, expandErpForSearch, extractUnitWeights } from './query-expander.js';
 import { validateProxyImageUrl } from './ssrf-guard.js';
@@ -27,6 +28,12 @@ const HOST_DISPLAY_NAMES = Object.freeze({
   'agrosolo.com.br': 'Agrosolo',
   'savegnago.com.br': 'Savegnago',
   'bistek.com.br': 'Bistek',
+  'farmaciaindiana.com.br': 'Farmácia Indiana',
+  'dogsday.com.br': "Dog's Day",
+  'quatreepet.com.br': 'Quatree Oficial',
+  'shopcao.com.br': 'Shop Cão',
+  'empirepet.com.br': 'Empire Pet',
+  'lupipet.com.br': 'Lupi Pet',
   'granplus.com.br': 'GranPlus',
   'biofreshpet.com.br': 'Biofresh',
   'purina.com.br': 'Purina',
@@ -205,9 +212,10 @@ async function requestEdgePhotoCascade(item, options = {}) {
   const gtin = String(item.gtin || '').trim();
   const valid = isValidEan(gtin);
   const erpDesc = String(item.erpDescription || item.ecommerceName || '').trim();
+  const pageUrl = String(item.photoPageUrl || '').trim();
   const { unitWeight } = extractUnitWeights(erpDesc);
 
-  if (!valid && expandErpForSearch(erpDesc).length < 3) {
+  if (!valid && expandErpForSearch(erpDesc).length < 3 && !/^https:\/\//i.test(pageUrl)) {
     return { ok: false };
   }
 
@@ -224,6 +232,7 @@ async function requestEdgePhotoCascade(item, options = {}) {
         gtin: valid ? gtin : '',
         erpDesc,
         unitWeight,
+        ...(pageUrl && /^https:\/\//i.test(pageUrl) ? { pageUrl } : {}),
       }),
       signal: AbortSignal.timeout(28000),
     });
@@ -268,6 +277,7 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
     if ((!dl.ok || !dl.blob) && options.accessToken && validateProxyImageUrl(imgUrl).ok) {
       dl = await fetchImageViaEdgeProxy(imgUrl, options.accessToken, options.fetchImpl, {
         gtin: valid ? gtin : '',
+        descHint: rawDesc,
         skipPixelCheck: options.skipPixelCheck,
         requireStudioEdges: options.requireStudioEdges,
       });
@@ -315,7 +325,7 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
       photoSource: cand.source || '',
       photoTitle: cand.productTitle || '',
       photoUrl: imgUrl,
-      photoPageUrl: cand.pageUrl || firstPageUrl || '',
+      photoPageUrl: cand.pageUrl || firstPageUrl || item.photoPageUrl || '',
       photoWidth: width,
       photoHeight: height,
       photoCompatLabel: confirmed ? 'Confirmada pelo GTIN' : `Para conferir — ${reviewReason}`,
@@ -361,7 +371,7 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
     photoSource: '',
     photoTitle: '',
     photoUrl: '',
-    photoPageUrl: '',
+    photoPageUrl: item.photoPageUrl || '',
     photoWidth: 0,
     photoHeight: 0,
     photoCompatLabel: 'Sem foto',
@@ -424,7 +434,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
       photoSource: '',
       photoTitle: '',
       photoUrl: '',
-      photoPageUrl: '',
+      photoPageUrl: item.photoPageUrl || '',
       photoWidth: 0,
       photoHeight: 0,
       photoCompatLabel: res.failures?.size ? 'Consulta incompleta — fontes indisponíveis' : 'Sem foto',
@@ -448,7 +458,7 @@ export async function findOfficialPhotoForItem(item, options = {}) {
     photoSource: res.source || '',
     photoTitle: res.matchedTitle || '',
     photoUrl: res.originalUrl || res.url || '',
-    photoPageUrl: '',
+    photoPageUrl: item.photoPageUrl || '',
     photoWidth: res.width || 0,
     photoHeight: res.height || 0,
     photoCompatLabel: res.confirmed ? 'Confirmada pelo GTIN' : `Para conferir — ${res.reviewReason}`,
@@ -473,6 +483,9 @@ export async function fetchImageViaEdgeProxy(rawUrl, accessToken, fetchImpl = gl
     const payload = { action: 'proxy-image', url: check.url };
     if (extraOptions.gtin && isValidEan(extraOptions.gtin)) {
       payload.gtin = String(extraOptions.gtin).trim();
+    }
+    if (extraOptions.descHint) {
+      payload.descHint = String(extraOptions.descHint).slice(0, 200);
     }
     const res = await fetchImpl(`${SUPABASE_URL}/functions/v1/ecommerce-enrich`, {
       method: 'POST',
@@ -543,6 +556,7 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
   if (pageLike && options.accessToken) {
     res = await fetchImageViaEdgeProxy(url, options.accessToken, options.fetchImpl, {
       gtin: item.gtin,
+      descHint: item.erpDescription || item.ecommerceName || '',
       skipPixelCheck: options.skipPixelCheck,
     });
     if (!res.ok || !res.blob) {
@@ -554,6 +568,7 @@ export async function loadPhotoFromManualUrl(item, rawUrl, options = {}) {
     if ((!res.ok || !res.blob) && options.accessToken) {
       res = await fetchImageViaEdgeProxy(url, options.accessToken, options.fetchImpl, {
         gtin: item.gtin,
+        descHint: item.erpDescription || item.ecommerceName || '',
         skipPixelCheck: options.skipPixelCheck,
       });
     }
@@ -697,4 +712,121 @@ export async function searchWebForItem(item, { accessToken, fetchImpl = globalTh
       return [];
     }
   });
+}
+
+/**
+ * Padroniza (800x600 fundo branco com respiro 84%, ou tamanho original) e exporta as fotos
+ * prontas da Ficha E-commerce como <COD_SIG>.jpg em um ZIP — com mesclagem opcional de ZIP base.
+ */
+export async function exportFichaPhotosZip(items, sessionPhotos, options = {}) {
+  const {
+    resizeEnabled = true,
+    width = 800,
+    height = 600,
+    padMargin = 8, // 8% em cada lado = 84% de preenchimento da embalagem
+    quality = 0.92,
+    baseZipFile = null,
+    includeCheck = true,
+    accessToken = null,
+    onProgress = null,
+  } = options;
+
+  const allowedStatuses = includeCheck ? ['ok', 'check'] : ['ok'];
+  const targets = items.filter(
+    (it) => allowedStatuses.includes(it.photoStatus) && (sessionPhotos.has(it.id) || Boolean(it.photoUrl))
+  );
+
+  let baseEntries = [];
+  if (baseZipFile) {
+    baseEntries = await readZipEntries(baseZipFile);
+  }
+
+  const newEntries = [];
+  let failedCount = 0;
+
+  const cfg = resizeEnabled
+    ? {
+        enabled: true,
+        mode: 'pad',
+        width,
+        height,
+        padMargin,
+        bgColor: '#ffffff',
+        noUpscale: false,
+        format: 'image/jpeg',
+        quality,
+        autoTrim: false,
+        stripSideBanner: false,
+        enhanceQuality: false,
+        adaptiveEnhance: false,
+        transparentBg: false,
+      }
+    : {
+        enabled: false,
+        format: 'image/jpeg',
+        quality,
+        bgColor: '#ffffff',
+        autoTrim: false,
+        stripSideBanner: false,
+        enhanceQuality: false,
+        adaptiveEnhance: false,
+        transparentBg: false,
+      };
+
+  for (let i = 0; i < targets.length; i++) {
+    const it = targets[i];
+    if (typeof onProgress === 'function') {
+      onProgress(i + 1, targets.length, it);
+    }
+
+    let file = sessionPhotos.get(it.id)?.file || null;
+    if (!file && it.photoUrl) {
+      let dl = await fetchAndValidateImage(it.photoUrl);
+      if ((!dl.ok || !dl.blob) && accessToken) {
+        dl = await fetchImageViaEdgeProxy(it.photoUrl, accessToken, globalThis.fetch, {
+          gtin: it.gtin,
+          descHint: it.erpDescription || it.ecommerceName || '',
+        });
+      }
+      if (dl.ok && dl.blob) {
+        const fname = buildTargetPhotoFilename(it, dl.blob.type || 'image/jpeg');
+        file = new File([dl.blob], fname, { type: dl.blob.type || 'image/jpeg' });
+      }
+    }
+
+    if (!file) {
+      failedCount++;
+      continue;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const bytes = await processImageToBytes(
+        {
+          file,
+          url: objectUrl,
+          photoEdit: it.photoDarkBackground ? { removeDark: true } : undefined,
+        },
+        cfg
+      );
+      newEntries.push({
+        name: buildTargetPhotoFilename(it, 'image/jpeg'),
+        data: bytes,
+      });
+    } catch {
+      failedCount++;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  const merged = mergeZipEntries(baseEntries, newEntries);
+  const blob = buildZipBlob(merged.entries);
+  return {
+    blob,
+    baseCount: merged.baseCount,
+    addedCount: merged.addedCount,
+    totalCount: merged.entries.length,
+    failedCount,
+  };
 }
