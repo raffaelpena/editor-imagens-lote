@@ -18,7 +18,7 @@ import {
 } from '../src/ficha/model.js';
 import { buildZipBlob, readZipEntries, mergeZipEntries } from '../src/core/zip-builder.js';
 import { validateProxyImageUrl, extractProductImageFromHtml, fetchWithValidatedRedirects } from '../src/ficha/ssrf-guard.js';
-import { isValidEan, expandErpForSearch, extractUnitWeights, buildVtexSearchQueries, selectVtexSku } from '../src/ficha/query-expander.js';
+import { isValidEan, expandErpForSearch, extractUnitWeights, buildVtexSearchQueries, selectVtexSku, stripWholesalePackCounts } from '../src/ficha/query-expander.js';
 import { isLogoOrBannerImage } from '../src/core/image-fetcher.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
 import { buildTargetPhotoFilename, buildGoogleImagesUrl, findOfficialPhotoForItem, loadPhotoFromManualUrl, enrichBatchWithAi } from '../src/ficha/service.js';
@@ -1271,4 +1271,49 @@ test('findOfficialPhotoForItem exibe o motivo real de descarte quando candidatas
   assert.equal(res.found, false);
   assert.match(res.photoCompatLabel, /Foto descartada/);
   assert.ok(res.photoCompatDetails.some((d) => /Descartada \(Cobasi.*Peso divergente/i.test(d)));
+});
+
+test('stripWholesalePackCounts remove 20X1 e similares sem afetar multipacks de peso/volume', () => {
+  assert.equal(
+    stripWholesalePackCounts('KELDOG BIFINHO CARNE E VEGETAIS SL 55G 20X1'),
+    'KELDOG BIFINHO CARNE E VEGETAIS SL 55G'
+  );
+  assert.equal(
+    stripWholesalePackCounts('KELCAT LEITE 80ML 20X1'),
+    'KELCAT LEITE 80ML'
+  );
+  assert.equal(
+    stripWholesalePackCounts('KELCAT LAMBE CAT SABOR FRANGO 30G 20X1'),
+    'KELCAT LAMBE CAT SABOR FRANGO 30G'
+  );
+  assert.equal(
+    stripWholesalePackCounts('PETISCO DOG 60G 1X20 CX12UN C/20'),
+    'PETISCO DOG 60G'
+  );
+  assert.equal(
+    stripWholesalePackCounts('PETISCO DOG 60G 12X2'),
+    'PETISCO DOG 60G'
+  );
+
+  // Peso extraído corretamente (não confundir 20X1 com 1kg!)
+  assert.equal(extractUnitWeights('KELDOG BIFINHO CARNE E VEGETAIS SL 55G 20X1').unitWeight, '55g');
+  assert.equal(extractUnitWeights('KELCAT LEITE 80ML 20X1').unitWeight, '80ml');
+  assert.equal(extractUnitWeights('KELCAT LAMBE CAT SABOR FRANGO 30G 20X1').unitWeight, '30g');
+
+  // Expansão e Google Imagens sem 20X1
+  const expanded = expandErpForSearch('KELDOG BIFINHO CARNE E VEGETAIS SL 55G 20X1');
+  assert.doesNotMatch(expanded, /20x1/i);
+  assert.match(expanded, /55g/i);
+  const gUrl = decodeURIComponent(buildGoogleImagesUrl({
+    gtin: '7896273806080',
+    erpDescription: 'KELDOG BIFINHO CARNE E VEGETAIS SL 55G 20X1',
+  }));
+  assert.doesNotMatch(gUrl, /20x1/i);
+
+  // Regressão: multipacks reais e dimensões preservados
+  assert.equal(extractUnitWeights('QUATREE SUPREME GATO CASTRADO 10,1KG (10x1,01)').unitWeight, '1,01kg');
+  assert.equal(extractUnitWeights('FD4X2,5KG').unitWeight, '2,5kg');
+  assert.equal(extractUnitWeights('GP BIF CAO FGO ASSD 12X60G').unitWeight, '60g');
+  assert.equal(extractUnitWeights('CAT CHOW ADULTO CARNE 10x1KG').unitWeight, '1kg');
+  assert.match(stripWholesalePackCounts('TAPETE HIGIENICO 60X60CM 30UN'), /60X60CM/i);
 });

@@ -12,6 +12,9 @@ export function unitTitle(text) {
   return String(text || '')
     .replace(/\b(?:cx|fd|caixas?|fardos?|display)\s*(?:com\s*|c\/\s*)?\d+\s*$/i, '')
     .replace(/\b(?:cx|fd|caixas?|fardos?|display)\s*(?:com\s*|c\/\s*)?\d+\s*(?:unidades?|und?s?|latas?|garrafas?)\b/gi, '')
+    .replace(/\b(?:cx|fd|disp|dsp|pct|dp|emb)?\s*\d{1,3}\s*[x×]\s*1(?:\s*(?:un|und|unid|unidades?|pc|pcs))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi, ' ')
+    .replace(/\b(?:cx|fd|disp|dsp|pct|dp|emb)?\s*1\s*[x×]\s*\d{1,3}(?:\s*(?:un|und|unid|unidades?|pc|pcs))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi, ' ')
+    .replace(/\bc\/\s*\d{1,3}(?:\s*(?:un|und|unid|unidades?|pc|pcs))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi, ' ')
     .replace(/\b(?:cx|fd)?(?:\d+\s*[x×]\s*)+(?=\d+(?:[.,]\d+)?\s*(?:kg|gr?|ml|lt?)\b)/gi, '')
     .replace(/(\d)\s*(kg|gr?|ml|lt?)\b/gi, (_, n, u) => n + ' ' + u.toLowerCase().replace(/^gr$/, 'g').replace(/^lt$/, 'l'))
     .replace(/\s+/g, ' ').trim();

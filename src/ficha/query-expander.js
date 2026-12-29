@@ -66,6 +66,50 @@ export function formatUnitMeasure(baseAmount, kind = 'mass') {
 const MULTIPACK_RE =
   /(^|[^a-z0-9])(?:(?:sc|fd|cx|pct|disp|dsp|fardo|caixa|display)\s*)?(?:\d{1,3}\s*[x×]\s*)+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)?\b/i;
 
+const HAS_EXPLICIT_MEASURE_RE = /\b\d+(?:[.,]\d+)?\s*(?:kg|kilos?|gr|g|ml|lt|l)\b/i;
+
+/**
+ * Remove contagens logísticas de caixa/fardo/display que não representam peso/volume unitário
+ * (ex.: "20X1", "12X1", "1X20", "CX20X1", "20X1UN", "C/20", "DISP 12UN"),
+ * preservando multipacks com peso/volume real ("10x1KG", "FD4X2,5KG", "12X60G", "10,1KG (10x1,01)")
+ * e dimensões ("60X60CM").
+ */
+export function stripWholesalePackCounts(text) {
+  let s = String(text ?? '');
+  if (!s) return '';
+
+  // 1. N×1 ou 1×N sem unidade de peso/volume/dimensão (ex.: 20X1, 12X1, 1X20, CX20X1, 20X1UN)
+  s = s.replace(
+    /\b(?:CX|FD|DISP|DSP|PCT|DP|EMB)?\s*\d{1,3}\s*[x×]\s*1(?:\s*(?:UN|UND|UNID|UNIDADES?|PC|PCS))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi,
+    ' '
+  );
+  s = s.replace(
+    /\b(?:CX|FD|DISP|DSP|PCT|DP|EMB)?\s*1\s*[x×]\s*\d{1,3}(?:\s*(?:UN|UND|UNID|UNIDADES?|PC|PCS))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi,
+    ' '
+  );
+
+  // 2. Contagens logísticas explícitas (ex.: C/20, C/12UN, CX 12, FD 10UN, DISP 20)
+  s = s.replace(
+    /\b(?:CX|FD|DISP|DSP|PCT|DP|EMB)\s*(?:C\/\s*|COM\s*)?\d{1,3}(?:\s*(?:UN|UND|UNID|UNIDADES?|PC|PCS|SACHES?|LATAS?))?\b(?![.,]\d|\s*[x×]|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi,
+    ' '
+  );
+  s = s.replace(
+    /\bC\/\s*\d{1,3}(?:\s*(?:UN|UND|UNID|UNIDADES?|PC|PCS))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)/gi,
+    ' '
+  );
+
+  // 3. Se já existe peso/volume explícito na descrição (ex.: 55G, 80ML), remove multiplicadores inteiros avulsos fora de parênteses (ex.: 12X2, 6X4)
+  if (HAS_EXPLICIT_MEASURE_RE.test(s)) {
+    s = s.replace(
+      /(^|[\s\-–—|/])(?:CX|FD|DISP|DSP|PCT|DP|EMB)?\s*\d{1,3}\s*[x×]\s*\d{1,3}(?:\s*(?:UN|UND|UNID|UNIDADES?|PC|PCS))?\b(?![.,]\d|\s*(?:kg|kilos?|gr|g|ml|lt|l|cm|mm|m)\b)(?!\s*\))/gi,
+      '$1'
+    );
+  }
+
+  s = s.replace(/\(\s*\)/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 const PROMO_WEIGHT_RE =
   /(^|[^a-z0-9])(?:(?:sc|fd|cx|pct|disp|dsp|saco)\s*)?(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)?\s*\+\s*(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr|g|ml|lt|l)\b(?:\s*(?:gratis|promo))?/i;
 
@@ -80,7 +124,7 @@ const SIMPLE_WEIGHT_RE =
  * - 15KG+1,5KG -> unitWeight: "15kg", acceptedWeights: ["15kg", "16,5kg"]
  */
 export function extractUnitWeights(erpDesc, explicitUnitWeight = '') {
-  const s = stripAccents(erpDesc).toLowerCase();
+  const s = stripAccents(stripWholesalePackCounts(erpDesc)).toLowerCase();
 
   const mMulti = s.match(MULTIPACK_RE);
   if (mMulti) {
@@ -257,7 +301,7 @@ function titleCaseToken(token) {
  *   -> "Guabi Natural Cao Senior Mini e Pequeno Frango e Arroz Integral 12kg"
  */
 export function expandErpForSearch(erpDesc) {
-  let s = stripAccents(erpDesc).trim();
+  let s = stripAccents(stripWholesalePackCounts(erpDesc)).trim();
   if (!s) return '';
 
   // 1. Substituir multipacks, embalagens promocionais e pesos colados (ex.: FD4X2,5KG, CX18X100G, SC12KG, 15KG+1,5KG, 10,1KG (10x1,01))

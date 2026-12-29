@@ -4,6 +4,7 @@ import { requestGeminiPhoto } from './core/gemini-photo.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
 import { findOfficialPhotoForItem, lookupRetailPhotos, buildGoogleImagesUrl } from './ficha/service.js';
+import { stripWholesalePackCounts } from './ficha/query-expander.js';
 import { validGtin } from './catalog/model.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
@@ -1720,7 +1721,7 @@ function photoSearchValue(img) {
   const match = computeMatch(img);
   const gtin = img.photoGtin || product?.gtin ||
     [img.name.replace(/\.[^.]+$/, ''), match.matchedRule?.from].find(value => validGtin(value || ''));
-  const title = img.photoProductName || product?.name;
+  const title = stripWholesalePackCounts(img.photoProductName || product?.name || '');
   return [gtin, title].filter(Boolean).join(' | ');
 }
 
