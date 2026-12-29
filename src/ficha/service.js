@@ -280,14 +280,26 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
   const baseDetails = [
     ...(!valid ? [gtin ? 'GTIN inválido/interno — busca pelo nome expandido' : 'GTIN ausente — busca pelo nome expandido'] : []),
   ];
+  const rejectionReasons = [];
+  const pushReject = (source, reason) => {
+    const clean = String(reason || '').trim();
+    if (!clean) return;
+    const entry = source ? `Descartada (${source}): ${clean}` : `Descartada: ${clean}`;
+    if (!rejectionReasons.includes(entry)) rejectionReasons.push(entry);
+  };
 
   for (const cand of candidates) {
     const imgUrl = typeof cand?.imageUrl === 'string' ? cand.imageUrl.trim() : '';
     if (!imgUrl) continue;
 
+    if (options.excludePhotoUrl && imgUrl === options.excludePhotoUrl) {
+      continue;
+    }
+
     if (rawDesc && cand.productTitle) {
       const compatCheck = checkPhotoCompatibility(rawDesc, cand.productTitle);
       if (compatCheck.status === 'mismatch') {
+        pushReject(cand.source, compatCheck.label);
         continue;
       }
     }
@@ -302,7 +314,10 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
         requireStudioEdges: options.requireStudioEdges,
       });
     }
-    if (!dl.ok || !dl.blob) continue;
+    if (!dl.ok || !dl.blob) {
+      pushReject(cand.source, dl.reason || 'falha ao validar imagem');
+      continue;
+    }
 
     const width = dl.width || Number(cand.width) || 0;
     const height = dl.height || Number(cand.height) || 0;
@@ -371,9 +386,14 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
       photoPageUrl: firstPageUrl,
       photoWidth: 0,
       photoHeight: 0,
-      photoCompatLabel: 'Página encontrada — abrir para copiar foto',
+      photoCompatLabel: rejectionReasons.length
+        ? 'Foto descartada — abrir página encontrada'
+        : 'Página encontrada — abrir para copiar foto',
       photoCompatDetails: [
-        'A loja bloqueou o download automático da imagem; use "Abrir página encontrada".',
+        ...rejectionReasons.slice(0, 2),
+        ...(rejectionReasons.length
+          ? []
+          : ['A loja bloqueou o download automático da imagem; use "Abrir página encontrada".']),
         ...baseDetails,
       ],
       photoCandidates: [],
@@ -394,8 +414,11 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
     photoPageUrl: item.photoPageUrl || '',
     photoWidth: 0,
     photoHeight: 0,
-    photoCompatLabel: 'Sem foto',
-    photoCompatDetails: ['Produto não encontrado nos catálogos consultados', ...baseDetails],
+    photoCompatLabel: rejectionReasons.length ? 'Foto descartada — ver motivo' : 'Sem foto',
+    photoCompatDetails: [
+      ...(rejectionReasons.length ? rejectionReasons.slice(0, 2) : ['Produto não encontrado nos catálogos consultados']),
+      ...baseDetails,
+    ],
     photoCandidates: [],
     photoCandidateIndex: 0,
     grounding: edgeData.grounding || null,

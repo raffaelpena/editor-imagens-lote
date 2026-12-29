@@ -1757,14 +1757,17 @@ photoButton('photoSearchForm').addEventListener('submit', async event => {
       gtin: query.ean, erpDescription: query.productName, codSig: draft.img.name.replace(/\.[^.]+$/, ''),
     }, {
       accessToken: account?.getAccessToken?.(),
-      requireStudioEdges: true,
+      rejectLogos: true,
       excludePhotoUrl: draft.img.originalPhotoUrl,
     });
     if (draft !== photoDraft) return;
     if (!result.file) {
+      const detail = result.photoCompatDetails?.[0];
       status.textContent = result.photoStatus === 'lookup_failed'
         ? 'A busca ficou incompleta. Você ainda pode trocar o arquivo.'
-        : 'Nenhuma outra foto com fundo adequado encontrada. Você ainda pode trocar o arquivo.';
+        : detail
+          ? `${detail}. Você ainda pode trocar o arquivo.`
+          : 'Nenhuma outra foto adequada encontrada. Você ainda pode trocar o arquivo.';
       return;
     }
     draft.candidate = result;
@@ -1932,21 +1935,32 @@ async function startBatchFetch() {
       const label = q.targetName || q.ean || q.productName;
       el.fetchProgressLabel.textContent = `Buscando (${i + 1}/${queries.length}): ${label}`;
 
-      const res = await searchProductImage(q, { requireStudioEdges: true,
-        lookupRetailPhotos: (code, title) => lookupRetailPhotos(code, title, { accessToken: account?.getAccessToken?.() }) });
-      placeholderRejectedCount += res.rejectedPlaceholders?.length || 0;
+      const res = await findOfficialPhotoForItem(
+        {
+          codSig: q.targetName || '',
+          gtin: q.ean || '',
+          erpDescription: q.productName || '',
+        },
+        {
+          accessToken: account?.getAccessToken?.(),
+          rejectLogos: true,
+        }
+      );
+      if (res.photoCompatDetails?.some((d) => /placeholder/i.test(d))) {
+        placeholderRejectedCount++;
+      }
 
-      if (res.found && res.blob) {
+      if (res.found && res.file) {
         const hasRuleForEan =
           q.ean && state.rules.some((r) => r.from.toLowerCase() === q.ean.toLowerCase());
-        const fileBase = hasRuleForEan ? q.ean : q.targetName || q.ean || res.fileName.replace(/\.[^.]+$/, '');
-        const ext = res.blob.type === 'image/png' ? '.png' : res.blob.type === 'image/webp' ? '.webp' : '.jpg';
+        const fileBase = hasRuleForEan ? q.ean : q.targetName || q.ean || res.file.name.replace(/\.[^.]+$/, '');
+        const ext = res.file.type === 'image/png' ? '.png' : res.file.type === 'image/webp' ? '.webp' : '.jpg';
         const finalFileName = `${fileBase}${ext}`;
-        const file = new File([res.blob], finalFileName, { type: res.blob.type || 'image/jpeg' });
+        const file = res.file.name === finalFileName ? res.file : new File([res.file], finalFileName, { type: res.file.type || 'image/jpeg' });
         const url = URL.createObjectURL(file);
 
-        let w = res.width;
-        let h = res.height;
+        let w = res.photoWidth;
+        let h = res.photoHeight;
         if (!w || !h) {
           try {
             const loaded = await loadImageElement(url);
@@ -1967,19 +1981,19 @@ async function startBatchFetch() {
           width: w,
           height: h,
           customName: null,
-          source: res.source,
-          originalPhotoUrl: res.originalUrl || res.url,
-          photoEdit: res.darkBackground ? { removeDark: true } : undefined,
+          source: res.photoSource,
+          originalPhotoUrl: res.photoUrl,
+          photoEdit: res.photoDarkBackground ? { removeDark: true } : undefined,
           photoGtin: q.ean,
-          photoProductName: q.productName || res.matchedTitle,
-          candidates: res.candidates,
-          candidateIndex: res.candidateIndex ?? 0,
+          photoProductName: q.productName || res.photoTitle,
+          candidates: res.photoCandidates,
+          candidateIndex: res.photoCandidateIndex ?? 0,
         });
         if (photoQualityNotice(w, h)) lowResFoundCount++;
         foundCount++;
         renderImages();
       } else {
-        notFound.push({ query: q, reason: res.reason });
+        notFound.push({ query: q, reason: res.photoCompatDetails?.[0] || res.photoCompatLabel || 'Sem foto' });
       }
 
       const pct = Math.round(((i + 1) / queries.length) * 100);

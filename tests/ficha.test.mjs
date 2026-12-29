@@ -1238,3 +1238,37 @@ test('filtro anti-logo, query curta VTEX, tolerância 2% em wms-rules, CDNs BR e
     'https://www.petcaesecia.com.br/p2',
   ]);
 });
+
+test('findOfficialPhotoForItem exibe o motivo real de descarte quando candidatas da cascata são rejeitadas', async () => {
+  const item = createFichaItem({
+    codSig: '001925-9',
+    gtin: '7898256301308',
+    erpDescription: 'HOT CAT PEIXE 10,1KG',
+  });
+  const fakeFetch = async (url) => {
+    if (String(url).includes('/functions/v1/ecommerce-enrich')) {
+      return Response.json({
+        candidates: [
+          {
+            imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/1/20kg.jpg',
+            productTitle: 'Ração Hot Cat Peixe 20kg',
+            source: 'Cobasi (Busca expandida)',
+            pageUrl: 'https://www.cobasi.com.br/hot-cat-20kg/p',
+            width: 800,
+            height: 800,
+          },
+        ],
+        grounding: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const res = await findOfficialPhotoForItem(item, {
+    accessToken: 'jwt-token',
+    fetchImpl: fakeFetch,
+    skipPixelCheck: true,
+  });
+  assert.equal(res.found, false);
+  assert.match(res.photoCompatLabel, /Foto descartada/);
+  assert.ok(res.photoCompatDetails.some((d) => /Descartada \(Cobasi.*Peso divergente/i.test(d)));
+});
