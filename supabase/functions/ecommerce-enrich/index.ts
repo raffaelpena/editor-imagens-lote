@@ -71,6 +71,12 @@ const TRUSTED_SERPER_DOMAINS = [
   'drhato.com.br',
   'polipet.com.br',
   'agrosolo.com.br',
+  'mercadolivre.com.br',
+  'petcaesecia.com.br',
+  'lupipet.com.br',
+  'petcenterexpress.com.br',
+  'yespetstore.com.br',
+  'ipirangamg.com.br',
   'granplus.com.br',
   'biofreshpet.com.br',
   'purina.com.br',
@@ -426,28 +432,40 @@ function isTitleWeightCompatible(candidateTitle: string, erpDesc: string, unitWe
   );
 }
 
-async function searchSerperTier3(expandedQuery: string, erpDesc: string, unitWeight: string) {
+async function searchSerperTier3(cleanEan: string, expandedQuery: string, erpDesc: string, unitWeight: string) {
   const serperKey = Deno.env.get('SERPER_API_KEY');
-  if (!serperKey || !expandedQuery) return null;
+  if (!serperKey || (!expandedQuery && !cleanEan)) return null;
+
+  const queriesToTry = cleanEan
+    ? [`"${cleanEan}" ${expandedQuery}`.trim(), `${expandedQuery} embalagem`.trim()]
+    : [`${expandedQuery} embalagem`.trim()];
 
   try {
-    const res = await fetch('https://google.serper.dev/images', {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': serperKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        q: `${expandedQuery} embalagem`,
-        gl: 'br',
-        hl: 'pt-br',
-        num: 8,
-      }),
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const images = Array.isArray(data?.images) ? data.images : [];
+    let images: any[] = [];
+    for (const qText of queriesToTry) {
+      if (!qText) continue;
+      const res = await fetch('https://google.serper.dev/images', {
+        method: 'POST',
+        headers: {
+          'X-API-KEY': serperKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          q: qText,
+          gl: 'br',
+          hl: 'pt-br',
+          num: 8,
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (Array.isArray(data?.images) && data.images.length > 0) {
+        images = data.images;
+        break;
+      }
+    }
+    if (images.length === 0) return null;
     const scored: { score: number; candidate: any }[] = [];
 
     for (const img of images) {
@@ -538,8 +556,8 @@ async function searchGeminiGroundingTier4(cleanEan: string, expandedQuery: strin
     : '';
   const prompt =
     `Localize a URL oficial da página deste produto${weightHint} em grandes pet shops ou fabricantes brasileiros ` +
-    `(Petlove, Petz, Cobasi, GranPlus, Biofresh, Purina, Atacadão, Dr. Hato, American Pet, Polipet, Agrosolo). ` +
-    `Produto: ${cleanEan ? `EAN ${cleanEan} - ` : ''}${expandedQuery || erpDesc}. ` +
+    `(Petlove, Petz, Cobasi, Pet Cães e Cia, Mercado Livre, Lupi Pet, GranPlus, Biofresh, Purina, Atacadão, Dr. Hato, American Pet, Polipet, Agrosolo). ` +
+    `Pesquise combinando ${cleanEan ? `"${cleanEan}" e ` : ''}${expandedQuery || erpDesc} para garantir o SKU e peso exatos. ` +
     `Liste as URLs https:// diretas das páginas do produto encontradas.`;
 
   // NUNCA enviar parâmetros descontinuados (temperature, top_p, top_k)
@@ -950,8 +968,8 @@ Deno.serve(async (request) => {
       }
     }
 
-    // Nível 3 (Opcional): Serper Images quando SERPER_API_KEY estiver configurada
-    const tier3Candidates = await searchSerperTier3(expandedQuery, erpDesc, unitWeight);
+    // Nível 3 (Opcional): Serper Images quando SERPER_API_KEY estiver configurada (prioriza "<EAN>" + nome expandido)
+    const tier3Candidates = await searchSerperTier3(cleanEan, expandedQuery, erpDesc, unitWeight);
     if (tier3Candidates && tier3Candidates.length > 0) {
       return jsonResp(request, 200, {
         candidates: tier3Candidates,

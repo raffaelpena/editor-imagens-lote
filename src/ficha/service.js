@@ -155,7 +155,7 @@ export function buildTargetPhotoFilename(item, mime = 'image/jpeg') {
  * omitindo GTINs inválidos/internos e expandindo siglas do ERP.
  */
 export function buildGoogleImagesUrl(item) {
-  const gtin = isValidEan(item.gtin) ? String(item.gtin).trim() : '';
+  const gtin = isValidEan(item.gtin) ? `"${String(item.gtin).trim()}"` : '';
   const rawName = item.erpDescription || item.ecommerceName || '';
   const expanded = expandErpForSearch(rawName) || expandPhotoQuery(rawName);
   const parts = [gtin, expanded].filter(Boolean);
@@ -778,7 +778,7 @@ export async function exportFichaPhotosZip(items, sessionPhotos, options = {}) {
         format: 'image/jpeg',
         quality,
         autoTrim: Boolean(enhanceHd),
-        stripSideBanner: false,
+        stripSideBanner: Boolean(enhanceHd),
         enhanceQuality: Boolean(enhanceHd),
         adaptiveEnhance: false,
         transparentBg: false,

@@ -343,6 +343,56 @@ export function isLogoOrBannerImage(rgba, width, height) {
       reason: `Logo ou banner horizontal detectado (proporção ${ar.toFixed(2)}, preenchimento ${Math.round(boxFill * 100)}%)`,
     };
   }
+
+  // Detecta imagem dividida por faixa branca vertical (ex.: faixa promocional na esquerda + saco na direita)
+  const colCounts = new Int32Array(sampledCols);
+  let colIdx = 0;
+  for (let x = minX; x <= maxX; x += step) {
+    let hits = 0;
+    for (let y = minY; y <= maxY; y += step) {
+      const i = (y * width + x) * 4;
+      if (rgba[i + 3] > 15 && (rgba[i] < 245 || rgba[i + 1] < 245 || rgba[i + 2] < 245)) {
+        hits++;
+      }
+    }
+    if (colIdx < sampledCols) colCounts[colIdx++] = hits;
+  }
+  const minActiveRows = Math.max(2, Math.round(sampledRows * 0.04));
+  const minValleyCols = Math.max(2, Math.round(sampledCols * 0.035));
+  const segments = [];
+  let segStart = -1;
+  let gap = 0;
+  for (let c = 0; c < sampledCols; c++) {
+    if (colCounts[c] >= minActiveRows) {
+      if (segStart === -1) segStart = c;
+      gap = 0;
+    } else if (segStart !== -1) {
+      gap++;
+      if (gap >= minValleyCols) {
+        segments.push({ start: segStart, end: c - gap });
+        segStart = -1;
+        gap = 0;
+      }
+    }
+  }
+  if (segStart !== -1) segments.push({ start: segStart, end: sampledCols - 1 });
+
+  const majorSegments = segments.filter((seg) => {
+    const segW = seg.end - seg.start + 1;
+    if (segW < Math.max(3, Math.round(sampledCols * 0.12))) return false;
+    let peak = 0;
+    for (let c = seg.start; c <= seg.end; c++) {
+      if (colCounts[c] > peak) peak = colCounts[c];
+    }
+    return peak >= sampledRows * 0.45;
+  });
+  if (majorSegments.length >= 2) {
+    return {
+      isLogo: true,
+      reason: 'Imagem com faixa promocional / dois blocos separados por vale branco',
+    };
+  }
+
   return { isLogo: false, reason: null };
 }
 

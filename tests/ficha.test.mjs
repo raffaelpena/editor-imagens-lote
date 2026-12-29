@@ -1178,6 +1178,17 @@ test('filtro anti-logo, query curta VTEX, tolerância 2% em wms-rules, CDNs BR e
   assert.equal(isLogoOrBannerImage(logoBuf, 240, 240).isLogo, true);
   const packBuf = makeRgba(240, 240, (x, y) => x >= 60 && x <= 180 && y >= 25 && y <= 215);
   assert.equal(isLogoOrBannerImage(packBuf, 240, 240).isLogo, false);
+  // Faixa promocional lateral (esquerda) + vale branco vertical + saco (direita), como no 001925-9.jpg
+  const splitPromoBuf = makeRgba(
+    240,
+    240,
+    (x, y) => (x >= 10 && x <= 60 && y >= 20 && y <= 220) || (x >= 100 && x <= 220 && y >= 20 && y <= 220)
+  );
+  assert.equal(isLogoOrBannerImage(splitPromoBuf, 240, 240).isLogo, true);
+
+  // Google Imagens coloca EAN válido entre aspas para cair direto no SKU exato
+  const gUrl = buildGoogleImagesUrl({ gtin: '7898256301308', erpDescription: 'HOT CAT PEIXE 10,1KG' });
+  assert.match(decodeURIComponent(gUrl), /"7898256301308" Hot Cat Peixe 10,1kg/);
 
   // 2) buildVtexSearchQueries gera 2ª query enxuta quando a query expandida é longa
   const queries = buildVtexSearchQueries('QUATREE SUPREME GATO CASTRADO SALMAO BAT. DOCE 3KG');
