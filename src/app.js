@@ -3,7 +3,7 @@ import { removePhotoBackground, makeWhiteBackground } from './core/background-re
 import { requestGeminiPhoto } from './core/gemini-photo.js';
 import { setupCatalog } from './catalog/ui.js';
 import { setupFichaEcommerce } from './ficha/ui.js';
-import { findOfficialPhotoForItem, lookupRetailPhotos } from './ficha/service.js';
+import { findOfficialPhotoForItem, lookupRetailPhotos, buildGoogleImagesUrl } from './ficha/service.js';
 import { validGtin } from './catalog/model.js';
 // Preserves 100% of core batch-editing algorithms in src/core/*
 
@@ -2011,22 +2011,70 @@ async function startBatchFetch() {
     el.fetchResultSummary.classList.remove('hidden');
 
     if (notFound.length > 0) {
-      el.fetchNotFoundList.innerHTML = notFound
-        .map(({ query, reason }) => {
-          const searchTerm = encodeURIComponent([query.ean, query.productName].filter(Boolean).join(' '));
-          const googleUrl = `https://www.google.com/search?tbm=isch&q=${searchTerm}`;
-          return `
+      const notFoundRows = notFound.map(({ query, reason }) => {
+        const sig = query.targetName || '';
+        const gtin = query.ean || '';
+        const name = query.productName || '';
+        const googleUrl = buildGoogleImagesUrl({ gtin, erpDescription: name });
+        return { sig, gtin, name, reason: reason || 'Não encontrado', googleUrl };
+      });
+
+      el.fetchNotFoundList.innerHTML = `
+        <div class="fetch-not-found-head">
+          <strong>Faltantes para pesquisar (${notFoundRows.length})</strong>
+          <div class="fetch-not-found-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="btnCopyNotFound">Copiar SIG | GTIN | Nome</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnCsvNotFound">Baixar CSV</button>
+          </div>
+        </div>
+        ${notFoundRows
+          .map(
+            (row) => `
             <div class="fetch-not-found-item">
-              <div>
-                <code>${escapeHtml(query.targetName || query.ean || query.productName)}</code>
-                ${query.ean && query.targetName ? ` <span style="color:var(--text-muted);">(${escapeHtml(query.ean)})</span>` : ''}
-                <div style="color:var(--text-muted); font-size:0.72rem;">${escapeHtml(reason || 'Não encontrado')}</div>
+              <div class="fetch-not-found-info">
+                <div class="fetch-not-found-codes">
+                  ${row.sig ? `<span>SIG: <code>${escapeHtml(row.sig)}</code></span>` : ''}
+                  ${row.gtin ? `<span>GTIN: <code>${escapeHtml(row.gtin)}</code></span>` : ''}
+                </div>
+                ${row.name ? `<div class="fetch-not-found-name">${escapeHtml(row.name)}</div>` : ''}
+                <div class="fetch-not-found-reason">${escapeHtml(row.reason)}</div>
               </div>
-              <a class="btn btn-secondary btn-xs" href="${googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
+              <a class="btn btn-secondary btn-xs" href="${row.googleUrl}" target="_blank" rel="noopener noreferrer">Google Imagens</a>
             </div>
-          `;
-        })
-        .join('');
+          `
+          )
+          .join('')}
+      `;
+
+      const copyBtn = el.fetchNotFoundList.querySelector('#btnCopyNotFound');
+      copyBtn?.addEventListener('click', async () => {
+        const tsv = notFoundRows.map((r) => `${r.sig}\t${r.gtin}\t${r.name}`).join('\n');
+        try {
+          await navigator.clipboard.writeText(tsv);
+          showToast(`${notFoundRows.length} faltante(s) copiados (SIG | GTIN | Nome)!`, 'success');
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = tsv;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          showToast(`${notFoundRows.length} faltante(s) copiados (SIG | GTIN | Nome)!`, 'success');
+        }
+      });
+
+      const csvBtn = el.fetchNotFoundList.querySelector('#btnCsvNotFound');
+      csvBtn?.addEventListener('click', () => {
+        const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const lines = [
+          ['COD_SIG', 'GTIN', 'NOME', 'MOTIVO', 'GOOGLE_IMAGENS'].map(cell).join(';'),
+          ...notFoundRows.map((r) => [r.sig, r.gtin, r.name, r.reason, r.googleUrl].map(cell).join(';')),
+        ];
+        const csv = '\uFEFF' + lines.join('\r\n');
+        triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'faltantes-busca-sig.csv');
+        showToast(`CSV com ${notFoundRows.length} faltante(s) baixado!`, 'success');
+      });
+
       el.fetchNotFoundList.classList.remove('hidden');
     }
 

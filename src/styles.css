@@ -1955,6 +1955,60 @@ input[type="color"] {
   font-weight: 600;
 }
 
+.fetch-not-found-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.fetch-not-found-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fetch-not-found-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.fetch-not-found-codes {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.fetch-not-found-codes code {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.fetch-not-found-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.fetch-not-found-reason {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
 .photo-preview-controls { padding: 10px 16px; border-top: 1px solid var(--border); }
 .photo-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .photo-preview-actions + .photo-preview-actions { margin-top: 6px; }
