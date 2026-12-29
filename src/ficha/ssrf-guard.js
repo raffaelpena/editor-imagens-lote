@@ -27,6 +27,11 @@ export const ALLOWED_DOMAIN_FAMILIES = Object.freeze([
   'shopcao.com.br',
   'empirepet.com.br',
   'lupipet.com.br',
+  'mercadolivre.com.br',
+  'petcaesecia.com.br',
+  'petcenterexpress.com.br',
+  'yespetstore.com.br',
+  'ipirangamg.com.br',
 ]);
 
 export const ALLOWED_EXACT_HOSTS = Object.freeze([
@@ -36,11 +41,20 @@ export const ALLOWED_EXACT_HOSTS = Object.freeze([
   'images.openpetfoodfacts.org',
   'http2.mlstatic.com',
   'cdn.shopify.com',
+  'cdn.awsli.com.br',
+  'images.tcdn.com.br',
 ]);
 
 export const ALLOWED_SUFFIX_HOSTS = Object.freeze([
   '.vtexassets.com',
   '.vteximg.com.br',
+  '.mlstatic.com',
+  '.tcdn.com.br',
+  '.mitiendanube.com',
+  '.fbitsstatic.net',
+  '.magazord.com.br',
+  '.ecshop.com.br',
+  '.awsli.com.br',
   ...ALLOWED_DOMAIN_FAMILIES.map((d) => `.${d}`),
 ]);
 

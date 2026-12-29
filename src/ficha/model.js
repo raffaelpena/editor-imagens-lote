@@ -595,15 +595,15 @@ export function parseBatchFichaLines(rawText) {
 
     let codSig = '';
     let gtin = '';
-    let photoPageUrl = '';
+    const photoPageUrls = [];
     const descParts = [];
 
     for (const token of nonEmpty) {
       if (nonEmpty.length >= 2 && /^[—–-]+$/.test(token)) {
         continue;
       }
-      if (!photoPageUrl && /^https?:\/\/\S+$/i.test(token)) {
-        photoPageUrl = token;
+      if (/^https?:\/\/\S+$/i.test(token)) {
+        if (!photoPageUrls.includes(token)) photoPageUrls.push(token);
       } else if (!gtin && EAN_RE.test(token)) {
         gtin = token;
       } else if (!codSig && (SIG_RE.test(token) || (/^[A-Za-z0-9._-]{3,20}$/.test(token) && !/\s/.test(token) && descParts.length === 0 && nonEmpty.length >= 2))) {
@@ -615,6 +615,8 @@ export function parseBatchFichaLines(rawText) {
       }
     }
 
+    const photoPageUrl = photoPageUrls[0] || '';
+
     // Se a linha trouxe URL de referência + coluna de nome da loja (ex.: 5 colunas), remove a coluna da loja da descrição ERP
     if (photoPageUrl && descParts.length >= 2 && SOURCE_COLUMN_HINT_RE.test(descParts[descParts.length - 1])) {
       descParts.pop();
@@ -623,14 +625,19 @@ export function parseBatchFichaLines(rawText) {
     const erpDescription = descParts.join(' ').trim();
     if (!codSig && !gtin && !erpDescription) continue;
 
-    rows.push({ codSig, gtin, erpDescription, photoPageUrl });
+    rows.push({ codSig, gtin, erpDescription, photoPageUrl, photoPageUrls });
   }
 
   return rows;
 }
 
-export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', manufacturer = '', catalogProductId = null, photoPageUrl = '' }, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
+export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', manufacturer = '', catalogProductId = null, photoPageUrl = '', photoPageUrls = [] }, erpLimit = DEFAULT_ERP_NAME_LIMIT) {
   const fields = generateInitialFields(erpDescription, manufacturer, erpLimit);
+  const cleanUrls = Array.isArray(photoPageUrls)
+    ? photoPageUrls.map(cleanText).filter(Boolean)
+    : [];
+  const primaryPageUrl = cleanText(photoPageUrl) || cleanUrls[0] || '';
+  if (primaryPageUrl && !cleanUrls.includes(primaryPageUrl)) cleanUrls.unshift(primaryPageUrl);
   return {
     id: typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID()
@@ -645,7 +652,8 @@ export function createFichaItem({ codSig = '', gtin = '', erpDescription = '', m
     photoSource: '',
     photoTitle: '',
     photoUrl: '',
-    photoPageUrl: cleanText(photoPageUrl),
+    photoPageUrl: primaryPageUrl,
+    photoPageUrls: cleanUrls,
     photoWidth: 0,
     photoHeight: 0,
     photoCompatLabel: '',

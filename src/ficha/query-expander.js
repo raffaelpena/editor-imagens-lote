@@ -440,15 +440,32 @@ export function buildVtexSearchQueries(erpDesc, explicitUnitWeight = '') {
   const expanded = expandErpForSearch(erpDesc);
   if (!expanded) return [];
   const weights = extractUnitWeights(erpDesc, explicitUnitWeight);
+  const queries = [];
+
   if (weights.isPromo && weights.acceptedWeights.length > 1) {
     const [w1, w2] = weights.acceptedWeights;
     const suffix = `${w1} ${w2}`;
     if (expanded.toLowerCase().endsWith(suffix)) {
       const base = expanded.slice(0, expanded.length - suffix.length).trim();
-      return [`${base} ${w1}`.trim(), `${base} ${w2}`.trim()];
+      queries.push(`${base} ${w1}`.trim(), `${base} ${w2}`.trim());
     }
   }
-  return [expanded];
+  if (queries.length === 0) {
+    queries.push(expanded);
+  }
+
+  // 2ª tentativa mais enxuta quando a query expandida tem muitas palavras (evita AND restritivo do VTEX)
+  const words = expanded.split(/\s+/).filter(Boolean);
+  if (words.length >= 6) {
+    const fillerRe = /^(?:e|de|da|do|das|dos|para|com|mini|pequeno|pequena|pequenas|pequenos|medio|media|medias|medios|grande|grandes|gigante|gigantes|racas|raca|todas|super|premium|porte|integral|sem|corante|corantes)$/i;
+    const core = words.filter((w, idx) => idx < 2 || /^\d/.test(w) || !fillerRe.test(w));
+    const compact = core.slice(0, 6).join(' ').trim();
+    if (compact && compact.length >= 4 && !queries.some((q) => q.toLowerCase() === compact.toLowerCase())) {
+      queries.push(compact);
+    }
+  }
+
+  return queries;
 }
 
 function extractMeasuresFromTitle(text) {
@@ -490,6 +507,12 @@ const SEARCH_STOPWORDS = new Set([
   'racao', 'racoes', 'alimento', 'seca', 'umida', 'umido', 'completo',
   'para', 'com', 'sabor', 'de', 'da', 'do', 'das', 'dos', 'e', 'em', 'as', 'os',
   'porte', 'portes', 'racas', 'raca', 'embalagem', 'pacote',
+]);
+
+const GENERIC_LEADING_TOKENS = new Set([
+  'petisco', 'petiscos', 'bifinho', 'bifinhos', 'snack', 'snacks',
+  'sache', 'saches', 'pate', 'shampoo', 'areia', 'granulado', 'tapete',
+  'ossinho', 'palito', 'sticks', 'oral', 'cremoso', 'nuggets',
 ]);
 
 function significantTokens(text) {
@@ -592,8 +615,8 @@ export function selectVtexSku(products, { gtin = '', erpDesc = '', unitWeight = 
             if (!skuMatches) continue;
           }
           exactWeight = true;
-        } else if (!exactEan) {
-          // Em busca textual, exigir comprovação do peso unitário quando o ERP tem peso
+        } else if (!exactEan && items.length > 1) {
+          // Em busca textual com múltiplas variações, exigir comprovação do peso unitário
           continue;
         }
       }
@@ -621,12 +644,13 @@ export function selectVtexSku(products, { gtin = '', erpDesc = '', unitWeight = 
         }
         textRatio = hits / queryTokens.length;
         if (!exactEan) {
-          // O primeiro token relevante (geralmente marca) precisa bater
-          const firstToken = queryTokens[0];
+          // Exige que o primeiro token de marca (pulando tipos genéricos como "petisco"/"bifinho"/"sache") bata
+          const brandToken = queryTokens.find((t) => !GENERIC_LEADING_TOKENS.has(t)) || queryTokens[0];
           const brandMatched =
-            candSet.has(firstToken) ||
-            candTokens.some((ct) => ct.startsWith(firstToken) && firstToken.length >= 3);
-          if (!brandMatched || textRatio < 0.5) continue;
+            candSet.has(brandToken) ||
+            candTokens.some((ct) => ct.startsWith(brandToken) && brandToken.length >= 3);
+          const minRatio = exactWeight ? 0.4 : 0.6;
+          if (!brandMatched || textRatio < minRatio) continue;
         }
       } else if (!exactEan) {
         continue;

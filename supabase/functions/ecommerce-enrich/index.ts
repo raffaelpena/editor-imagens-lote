@@ -104,6 +104,11 @@ const HOST_LABELS: Record<string, string> = {
   'shopcao.com.br': 'Shop Cão',
   'empirepet.com.br': 'Empire Pet',
   'lupipet.com.br': 'Lupi Pet',
+  'mercadolivre.com.br': 'Mercado Livre',
+  'petcaesecia.com.br': 'Pet Cães e Cia',
+  'petcenterexpress.com.br': 'Pet Center Express',
+  'yespetstore.com.br': 'Yes Pet Store',
+  'ipirangamg.com.br': 'Ipiranga Pet',
 };
 
 function resolveCorsOrigin(req: Request): string {
@@ -195,15 +200,32 @@ function buildVtexGrounding(product: any, sku: any, title: string, sourceLabel: 
   };
 }
 
-async function fetchVtexJson(url: string, timeoutMs = 3500): Promise<{ ok: boolean; unreachable?: boolean; data: any[] }> {
+async function fetchVtexJson(url: string, timeoutMs = 5000): Promise<{ ok: boolean; unreachable?: boolean; data: any[] }> {
   try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return { ok: false, unreachable: res.status !== 404, data: [] };
+    const initialHost = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    let currentUrl = url;
+    let res: Response | null = null;
+    for (let hop = 0; hop < 2; hop++) {
+      res = await fetch(currentUrl, {
+        headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return { ok: false, unreachable: true, data: [] };
+        const nextUrl = new URL(loc, currentUrl);
+        const nextHost = nextUrl.hostname.toLowerCase().replace(/^www\./, '');
+        if (nextUrl.protocol !== 'https:' || (nextHost !== initialHost && !nextHost.endsWith('.' + initialHost))) {
+          return { ok: false, unreachable: true, data: [] };
+        }
+        currentUrl = nextUrl.href;
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) {
+      return { ok: false, unreachable: !res || res.status !== 404, data: [] };
     }
     const ct = res.headers.get('content-type') || '';
     if (/text\/html/i.test(ct)) {
@@ -218,12 +240,12 @@ async function fetchVtexJson(url: string, timeoutMs = 3500): Promise<{ ok: boole
 
 async function searchSingleVtexStore(
   store: { name: string; base: string },
-  { cleanEan, erpDesc, unitWeight, vtexQueries }: { cleanEan: string; erpDesc: string; unitWeight: string; vtexQueries: string[] }
+  { cleanEan, erpDesc, unitWeight, vtexQueries, eanOnly = false, textOnly = false }: { cleanEan: string; erpDesc: string; unitWeight: string; vtexQueries: string[]; eanOnly?: boolean; textOnly?: boolean }
 ) {
   // 1. Primeiro por EAN exato (apenas se isValidEan for true)
-  if (cleanEan) {
+  if (cleanEan && !textOnly) {
     const eanUrl = `${store.base}/api/catalog_system/pub/products/search?fq=alternateIds_Ean:${encodeURIComponent(cleanEan)}`;
-    const eanRes = await fetchVtexJson(eanUrl, 3500);
+    const eanRes = await fetchVtexJson(eanUrl, 5000);
     if (eanRes.ok && eanRes.data.length > 0) {
       const matched = selectVtexSku(eanRes.data, { gtin: cleanEan, erpDesc, unitWeight });
       if (matched) {
@@ -244,16 +266,17 @@ async function searchSingleVtexStore(
         return { candidates, grounding };
       }
     }
-    if (eanRes.unreachable) {
+    if (eanRes.unreachable || eanOnly) {
       return null;
     }
   }
+  if (eanOnly) return null;
 
-  // 2. Depois por nome expandido (ft=<nome expandido>)
+  // 2. Depois por nome expandido (ft=<nome expandido>, com fallback de query curta)
   for (const queryText of vtexQueries) {
     if (!queryText || queryText.length < 3) continue;
     const ftUrl = `${store.base}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(queryText)}`;
-    const ftRes = await fetchVtexJson(ftUrl, 3500);
+    const ftRes = await fetchVtexJson(ftUrl, 5000);
     if (ftRes.unreachable) return null;
     if (ftRes.ok && ftRes.data.length > 0) {
       const matched = selectVtexSku(ftRes.data, { gtin: cleanEan, erpDesc, unitWeight });
@@ -307,7 +330,7 @@ async function searchOpenFactsAndCosmosTier2(cleanEan: string, erpDesc: string, 
         if (titleWeights.hasMeasure) {
           if (titleWeights.kind !== weightSpec.kind) continue;
           const compatible = titleWeights.acceptedAmounts.some((a: number) =>
-            weightSpec.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(5, Math.round(Math.max(a, b) * 0.005)))
+            weightSpec.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(20, Math.round(Math.max(a, b) * 0.02)))
           );
           if (!compatible) continue;
         }
@@ -399,7 +422,7 @@ function isTitleWeightCompatible(candidateTitle: string, erpDesc: string, unitWe
   if (!actual.hasMeasure) return true;
   if (actual.kind !== expected.kind) return false;
   return actual.acceptedAmounts.some((a: number) =>
-    expected.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(5, Math.round(Math.max(a, b) * 0.005)))
+    expected.acceptedAmounts.some((b: number) => Math.abs(a - b) <= Math.max(20, Math.round(Math.max(a, b) * 0.02)))
   );
 }
 
@@ -785,17 +808,116 @@ Deno.serve(async (request) => {
     const cleanEan = validEan ? rawGtin : '';
     const erpDesc = typeof body.erpDesc === 'string' ? body.erpDesc.trim().slice(0, 240) : '';
     const unitWeight = typeof body.unitWeight === 'string' ? body.unitWeight.trim().slice(0, 40) : '';
-    const rawPageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim() : '';
-    const validPageCheck = rawPageUrl ? validateProxyImageUrl(rawPageUrl) : { ok: false, url: '' };
-    const hintPageUrl = validPageCheck.ok && validPageCheck.url ? validPageCheck.url : '';
+    const rawPageUrls: string[] = [];
+    if (Array.isArray(body.pageUrls)) {
+      for (const u of body.pageUrls) {
+        if (typeof u === 'string' && u.trim()) rawPageUrls.push(u.trim());
+      }
+    }
+    if (typeof body.pageUrl === 'string' && body.pageUrl.trim()) {
+      rawPageUrls.unshift(body.pageUrl.trim());
+    }
+    const hintPageUrls: string[] = [];
+    for (const u of rawPageUrls) {
+      const check = validateProxyImageUrl(u);
+      if (check.ok && check.url && !hintPageUrls.includes(check.url)) {
+        hintPageUrls.push(check.url);
+      }
+    }
     const expandedQuery = expandErpForSearch(erpDesc);
     const vtexQueries = buildVtexSearchQueries(erpDesc, unitWeight);
 
-    if (!cleanEan && expandedQuery.length < 3 && !hintPageUrl) {
+    if (!cleanEan && expandedQuery.length < 3 && hintPageUrls.length === 0) {
       return jsonResp(request, 400, { error: 'Informe um GTIN válido ou a descrição do produto.' });
     }
 
-    // Nível 1: Cascata VTEX multi-lojas com timeout curto (3,5s) e parada antecipada
+    const extractFromHintPages = async () => {
+      const collected: any[] = [];
+      for (const hintUrl of hintPageUrls.slice(0, 4)) {
+        try {
+          const hop = await fetchWithValidatedRedirects(hintUrl, { timeoutMs: 8000 });
+          if (!hop.ok || !hop.response?.ok) continue;
+          const ct = (hop.response.headers.get('content-type') || '').toLowerCase();
+          const hostLabel = formatHostLabel(hop.finalUrl || hintUrl);
+          if (ct.startsWith('image/')) {
+            collected.push({
+              imageUrl: hop.finalUrl || hintUrl,
+              productTitle: expandedQuery || erpDesc,
+              source: `${hostLabel} (Página)`,
+              pageUrl: hintUrl,
+              width: 0,
+              height: 0,
+              exact: false,
+              skuTitleVerified: false,
+              sharedImages: [],
+            });
+            continue;
+          }
+          if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+            const bytes = await hop.response.arrayBuffer();
+            if (bytes.byteLength <= MAX_HTML_BYTES) {
+              const html = new TextDecoder('utf-8').decode(bytes);
+              const extracted = extractProductImageFromHtml(html, hop.finalUrl || hintUrl, {
+                gtin: cleanEan,
+                requireAllowlist: true,
+                descHint: expandedQuery || erpDesc,
+              });
+              for (const imageUrl of extracted.candidates.slice(0, 3)) {
+                collected.push({
+                  imageUrl,
+                  productTitle: extracted.title || expandedQuery || erpDesc,
+                  source: `${hostLabel} (Página)`,
+                  pageUrl: hop.finalUrl || hintUrl,
+                  width: 0,
+                  height: 0,
+                  exact: false,
+                  skuTitleVerified: false,
+                  sharedImages: [],
+                });
+              }
+            }
+          }
+        } catch {
+          // Tenta próxima URL de referência
+        }
+      }
+      return collected;
+    };
+
+    // Quando o usuário já colou URL(s) de referência na planilha:
+    // 1) Tenta EAN exato nas lojas VTEX prioritárias (rápido e peso exato)
+    // 2) Tenta imediatamente as URLs de referência coladas (evita estourar timeout rodando 10 lojas por texto antes)
+    if (hintPageUrls.length > 0) {
+      if (cleanEan) {
+        for (const group of VTEX_PRIORITY_GROUPS.slice(0, 2)) {
+          const results = await Promise.all(
+            group.map((store) =>
+              searchSingleVtexStore(store, { cleanEan, erpDesc, unitWeight, vtexQueries, eanOnly: true })
+            )
+          );
+          const hit = results.find((r) => r && r.candidates.length > 0);
+          if (hit) {
+            return jsonResp(request, 200, {
+              candidates: hit.candidates,
+              grounding: hit.grounding,
+              expandedQuery,
+              validEan,
+            });
+          }
+        }
+      }
+      const hintCandidates = await extractFromHintPages();
+      if (hintCandidates.length > 0) {
+        return jsonResp(request, 200, {
+          candidates: hintCandidates,
+          grounding: null,
+          expandedQuery,
+          validEan,
+        });
+      }
+    }
+
+    // Nível 1: Cascata VTEX multi-lojas com parada antecipada
     for (const group of VTEX_PRIORITY_GROUPS) {
       const results = await Promise.all(
         group.map((store) =>
@@ -810,66 +932,6 @@ Deno.serve(async (request) => {
           expandedQuery,
           validEan,
         });
-      }
-    }
-
-    // Página de referência informada na planilha (ex.: 4ª coluna URL_PAGINA -> Quatree Oficial, Cobasi, etc.)
-    if (hintPageUrl) {
-      try {
-        const hop = await fetchWithValidatedRedirects(hintPageUrl, { timeoutMs: 8000 });
-        if (hop.ok && hop.response?.ok) {
-          const ct = (hop.response.headers.get('content-type') || '').toLowerCase();
-          const hostLabel = formatHostLabel(hop.finalUrl || hintPageUrl);
-          if (ct.startsWith('image/')) {
-            return jsonResp(request, 200, {
-              candidates: [{
-                imageUrl: hop.finalUrl || hintPageUrl,
-                productTitle: expandedQuery || erpDesc,
-                source: `${hostLabel} (Página)`,
-                pageUrl: hintPageUrl,
-                width: 0,
-                height: 0,
-                exact: false,
-                skuTitleVerified: false,
-                sharedImages: [],
-              }],
-              grounding: null,
-              expandedQuery,
-              validEan,
-            });
-          }
-          if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
-            const bytes = await hop.response.arrayBuffer();
-            if (bytes.byteLength <= MAX_HTML_BYTES) {
-              const html = new TextDecoder('utf-8').decode(bytes);
-              const extracted = extractProductImageFromHtml(html, hop.finalUrl || hintPageUrl, {
-                gtin: cleanEan,
-                requireAllowlist: true,
-                descHint: expandedQuery || erpDesc,
-              });
-              if (extracted.imageUrl) {
-                return jsonResp(request, 200, {
-                  candidates: extracted.candidates.slice(0, 4).map((imageUrl: string) => ({
-                    imageUrl,
-                    productTitle: extracted.title || expandedQuery || erpDesc,
-                    source: `${hostLabel} (Página)`,
-                    pageUrl: hop.finalUrl || hintPageUrl,
-                    width: 0,
-                    height: 0,
-                    exact: false,
-                    skuTitleVerified: false,
-                    sharedImages: [],
-                  })),
-                  grounding: null,
-                  expandedQuery,
-                  validEan,
-                });
-              }
-            }
-          }
-        }
-      } catch {
-        // Segue para próximos níveis da cascata
       }
     }
 

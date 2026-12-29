@@ -10,6 +10,7 @@ import {
   fetchAndValidateImage,
   isLowResolution,
   isPlaceholderImage,
+  isLogoOrBannerImage,
 } from '../core/image-fetcher.js';
 import { hasStudioEdges, hasUniformDarkEdges, processImageToBytes } from '../core/image-processor.js';
 import { buildZipBlob, readZipEntries, mergeZipEntries } from '../core/zip-builder.js';
@@ -34,6 +35,11 @@ const HOST_DISPLAY_NAMES = Object.freeze({
   'shopcao.com.br': 'Shop Cão',
   'empirepet.com.br': 'Empire Pet',
   'lupipet.com.br': 'Lupi Pet',
+  'mercadolivre.com.br': 'Mercado Livre',
+  'petcaesecia.com.br': 'Pet Cães e Cia',
+  'petcenterexpress.com.br': 'Pet Center Express',
+  'yespetstore.com.br': 'Yes Pet Store',
+  'ipirangamg.com.br': 'Ipiranga Pet',
   'granplus.com.br': 'GranPlus',
   'biofreshpet.com.br': 'Biofresh',
   'purina.com.br': 'Purina',
@@ -112,6 +118,12 @@ async function inspectDecodedBlob(blob, sourceUrl = '', options = {}) {
     const check = isPlaceholderImage(data, aw, ah, sourceUrl);
     if (check.isPlaceholder) {
       return { ok: false, reason: check.reason, rejectedPlaceholder: true };
+    }
+    if (options.rejectLogos) {
+      const logoCheck = isLogoOrBannerImage(data, aw, ah);
+      if (logoCheck.isLogo) {
+        return { ok: false, qualityRejected: true, reason: logoCheck.reason };
+      }
     }
     if (options.requireStudioEdges && !hasStudioEdges(data, aw, ah)) {
       return { ok: false, qualityRejected: true, reason: 'Fundo irregular nas bordas' };
@@ -212,10 +224,16 @@ async function requestEdgePhotoCascade(item, options = {}) {
   const gtin = String(item.gtin || '').trim();
   const valid = isValidEan(gtin);
   const erpDesc = String(item.erpDescription || item.ecommerceName || '').trim();
-  const pageUrl = String(item.photoPageUrl || '').trim();
+  const pageUrls = [
+    ...(Array.isArray(item.photoPageUrls) ? item.photoPageUrls : []),
+    item.photoPageUrl || '',
+  ]
+    .map((u) => String(u || '').trim())
+    .filter((u, idx, arr) => /^https:\/\//i.test(u) && arr.indexOf(u) === idx);
+  const pageUrl = pageUrls[0] || '';
   const { unitWeight } = extractUnitWeights(erpDesc);
 
-  if (!valid && expandErpForSearch(erpDesc).length < 3 && !/^https:\/\//i.test(pageUrl)) {
+  if (!valid && expandErpForSearch(erpDesc).length < 3 && pageUrls.length === 0) {
     return { ok: false };
   }
 
@@ -232,9 +250,10 @@ async function requestEdgePhotoCascade(item, options = {}) {
         gtin: valid ? gtin : '',
         erpDesc,
         unitWeight,
-        ...(pageUrl && /^https:\/\//i.test(pageUrl) ? { pageUrl } : {}),
+        ...(pageUrl ? { pageUrl } : {}),
+        ...(pageUrls.length > 1 ? { pageUrls } : {}),
       }),
-      signal: AbortSignal.timeout(28000),
+      signal: AbortSignal.timeout(40000),
     });
     if (!res.ok) return { ok: false, status: res.status };
     const data = await res.json().catch(() => null);
@@ -279,6 +298,7 @@ async function buildPhotoResultFromEdgeCascade(item, edgeData, options = {}) {
         gtin: valid ? gtin : '',
         descHint: rawDesc,
         skipPixelCheck: options.skipPixelCheck,
+        rejectLogos: options.rejectLogos,
         requireStudioEdges: options.requireStudioEdges,
       });
     }
@@ -721,10 +741,12 @@ export async function searchWebForItem(item, { accessToken, fetchImpl = globalTh
 export async function exportFichaPhotosZip(items, sessionPhotos, options = {}) {
   const {
     resizeEnabled = true,
+    enhanceHd = true,
+    preferNew = true,
     width = 800,
     height = 600,
     padMargin = 8, // 8% em cada lado = 84% de preenchimento da embalagem
-    quality = 0.92,
+    quality = 0.94,
     baseZipFile = null,
     includeCheck = true,
     accessToken = null,
@@ -755,9 +777,9 @@ export async function exportFichaPhotosZip(items, sessionPhotos, options = {}) {
         noUpscale: false,
         format: 'image/jpeg',
         quality,
-        autoTrim: false,
+        autoTrim: Boolean(enhanceHd),
         stripSideBanner: false,
-        enhanceQuality: false,
+        enhanceQuality: Boolean(enhanceHd),
         adaptiveEnhance: false,
         transparentBg: false,
       }
@@ -820,12 +842,13 @@ export async function exportFichaPhotosZip(items, sessionPhotos, options = {}) {
     }
   }
 
-  const merged = mergeZipEntries(baseEntries, newEntries);
+  const merged = mergeZipEntries(baseEntries, newEntries, { preferNew });
   const blob = buildZipBlob(merged.entries);
   return {
     blob,
     baseCount: merged.baseCount,
     addedCount: merged.addedCount,
+    replacedCount: merged.replacedCount || 0,
     totalCount: merged.entries.length,
     failedCount,
   };

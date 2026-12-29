@@ -168,9 +168,13 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
           <div class="ficha-zip-options">
             <label class="ficha-zip-check" title="Enquadra cada foto em 800×600 com fundo branco puro e respiro de 84%">
               <input type="checkbox" id="fichaZipResize" checked />
-              <span>Padronizar 800×600 fundo branco (respiro 84%)</span>
+              <span>Padronizar 800×600 (respiro 84%)</span>
             </label>
-            <label class="btn btn-ghost btn-xs ficha-zip-picker" for="fichaBaseZipInput" title="Opcional: selecione um ZIP já pronto para mesclar com as novas fotos baixadas">
+            <label class="ficha-zip-check" title="Recorta bordas brancas sobrando, limpa fundo branco e aplica nitidez leve HD">
+              <input type="checkbox" id="fichaZipEnhanceHd" checked />
+              <span>Melhoria HD</span>
+            </label>
+            <label class="btn btn-ghost btn-xs ficha-zip-picker" for="fichaBaseZipInput" title="Opcional: selecione um ZIP já pronto para mesclar (fotos novas da Ficha substituem códigos repetidos)">
               Mesclar ZIP base...
             </label>
             <input type="file" id="fichaBaseZipInput" accept=".zip,application/zip" class="hidden" />
@@ -225,6 +229,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     btnExportCsv: q('fichaBtnExportCsv'),
     btnClear: q('fichaBtnClear'),
     zipResize: q('fichaZipResize'),
+    zipEnhanceHd: q('fichaZipEnhanceHd'),
     baseZipInput: q('fichaBaseZipInput'),
     baseZipTag: q('fichaBaseZipTag'),
     baseZipName: q('fichaBaseZipName'),
@@ -547,7 +552,7 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
     item.photoStatus = 'searching';
     render();
     try {
-      const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.(), requireStudioEdges: true });
+      const res = await findOfficialPhotoForItem(item, { accessToken: getAccessToken?.(), rejectLogos: true });
       if (manual() || !items.includes(item)) return;
       if (hasPhoto() && (!res.file || res.photoStatus !== 'ok')) {
         item.photoStatus = previous;
@@ -935,6 +940,8 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const token = typeof getAccessToken === 'function' ? getAccessToken() : null;
       const result = await exportFichaPhotosZip(items, sessionPhotos, {
         resizeEnabled: Boolean(dom.zipResize.checked),
+        enhanceHd: Boolean(dom.zipEnhanceHd.checked),
+        preferNew: true,
         width: 800,
         height: 600,
         padMargin: 8,
@@ -955,8 +962,9 @@ export function setupFichaEcommerce({ navigate, notify, addFiles, download, list
       const stamp = new Date().toISOString().slice(0, 10);
       const zipName = baseZipFile ? 'imagens-completo-por-sig.zip' : `fotos-ficha-sig-${stamp}.zip`;
       download(result.blob, zipName);
-      const summary = result.baseCount
-        ? `ZIP consolidado gerado: ${result.baseCount} do ZIP base + ${result.addedCount} novas = ${result.totalCount} fotos!`
+      const replacedNote = result.replacedCount ? ` (${result.replacedCount} substituídas)` : '';
+      const summary = result.baseCount || result.replacedCount
+        ? `ZIP consolidado gerado: ${result.baseCount} mantidas da base + ${result.addedCount} novas${replacedNote} = ${result.totalCount} fotos!`
         : `ZIP gerado com ${result.addedCount} ${result.addedCount === 1 ? 'foto' : 'fotos'}!`;
       notify(result.failedCount ? `${summary} (${result.failedCount} falharam)` : summary, 'success');
     } catch (err) {

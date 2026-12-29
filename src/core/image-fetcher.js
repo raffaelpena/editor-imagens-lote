@@ -300,6 +300,53 @@ export function isPlaceholderImage(rgba, width, height, url = '') {
 }
 
 /**
+ * Detecta logos horizontais (ex.: logo Quatree / Shop Cão) e banners muito vazados
+ * a partir da caixa delimitadora de pixels não-brancos.
+ */
+export function isLogoOrBannerImage(rgba, width, height) {
+  if (!rgba || width < 40 || height < 40) return { isLogo: false, reason: null };
+  const step = Math.max(1, Math.floor(Math.max(width, height) / 180));
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+  let nonWhiteCount = 0;
+
+  for (let y = 0; y < height; y += step) {
+    const rowOff = y * width * 4;
+    for (let x = 0; x < width; x += step) {
+      const i = rowOff + x * 4;
+      const a = rgba[i + 3];
+      if (a <= 15) continue;
+      if (rgba[i] < 245 || rgba[i + 1] < 245 || rgba[i + 2] < 245) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        nonWhiteCount++;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY || nonWhiteCount === 0) {
+    return { isLogo: true, reason: 'Imagem sem conteúdo visível' };
+  }
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  const ar = bw / Math.max(1, bh);
+  const sampledCols = Math.max(1, Math.floor((maxX - minX) / step) + 1);
+  const sampledRows = Math.max(1, Math.floor((maxY - minY) / step) + 1);
+  const boxFill = nonWhiteCount / (sampledCols * sampledRows);
+
+  if (ar > 1.85 || (ar > 1.35 && boxFill < 0.58) || boxFill < 0.4) {
+    return {
+      isLogo: true,
+      reason: `Logo ou banner horizontal detectado (proporção ${ar.toFixed(2)}, preenchimento ${Math.round(boxFill * 100)}%)`,
+    };
+  }
+  return { isLogo: false, reason: null };
+}
+
+/**
  * Wraps an image URL in wsrv.nl CORS-friendly image proxy (always returns Access-Control-Allow-Origin: *).
  */
 export function buildCorsImageUrl(url) {
@@ -428,6 +475,13 @@ export async function fetchAndValidateImage(url, options = {}) {
     const check = isPlaceholderImage(data, aw, ah, url);
     if (check.isPlaceholder) {
       return { ok: false, reason: check.reason, rejectedPlaceholder: true };
+    }
+
+    if (options.rejectLogos) {
+      const logoCheck = isLogoOrBannerImage(data, aw, ah);
+      if (logoCheck.isLogo) {
+        return { ok: false, qualityRejected: true, reason: logoCheck.reason };
+      }
     }
 
     if (options.requireStudioEdges && !hasStudioEdges(data, aw, ah)) {

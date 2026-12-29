@@ -18,7 +18,8 @@ import {
 } from '../src/ficha/model.js';
 import { buildZipBlob, readZipEntries, mergeZipEntries } from '../src/core/zip-builder.js';
 import { validateProxyImageUrl, extractProductImageFromHtml, fetchWithValidatedRedirects } from '../src/ficha/ssrf-guard.js';
-import { isValidEan, expandErpForSearch, extractUnitWeights, selectVtexSku } from '../src/ficha/query-expander.js';
+import { isValidEan, expandErpForSearch, extractUnitWeights, buildVtexSearchQueries, selectVtexSku } from '../src/ficha/query-expander.js';
+import { isLogoOrBannerImage } from '../src/core/image-fetcher.js';
 import { createFichaStorage } from '../src/ficha/storage.js';
 import { buildTargetPhotoFilename, buildGoogleImagesUrl, findOfficialPhotoForItem, loadPhotoFromManualUrl, enrichBatchWithAi } from '../src/ficha/service.js';
 
@@ -1141,4 +1142,88 @@ test('readZipEntries e mergeZipEntries leem ZIP (STORE e DEFLATE) e mesclam sem 
   );
   // Preserva os bytes originais da base para 000200-0.jpg
   assert.deepEqual(Array.from(merged.entries[1].data), [5, 6, 7, 8]);
+
+  // Com preferNew=true (usado para substituir logos antigos no ZIP base), a foto nova sobrescreve 000200-0.jpg
+  const replaced = mergeZipEntries(
+    parsed,
+    [
+      { name: '000200-0.jpg', data: new Uint8Array([9, 9, 9]) },
+      { name: '000300-0.jpg', data: new Uint8Array([10, 11, 12]) },
+    ],
+    { preferNew: true }
+  );
+  assert.equal(replaced.baseCount, 1);
+  assert.equal(replaced.addedCount, 1);
+  assert.equal(replaced.replacedCount, 1);
+  assert.equal(replaced.entries.length, 3);
+  const entry200 = replaced.entries.find((e) => e.name === '000200-0.jpg');
+  assert.deepEqual(Array.from(entry200.data), [9, 9, 9]);
+});
+
+test('filtro anti-logo, query curta VTEX, tolerância 2% em wms-rules, CDNs BR e múltiplas URLs de fallback', () => {
+  // 1) isLogoOrBannerImage rejeita faixa horizontal de logo e aceita embalagem vertical
+  const makeRgba = (w, h, drawFn) => {
+    const buf = new Uint8ClampedArray(w * h * 4).fill(255);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (drawFn(x, y)) {
+          const i = (y * w + x) * 4;
+          buf[i] = 30; buf[i + 1] = 80; buf[i + 2] = 160; buf[i + 3] = 255;
+        }
+      }
+    }
+    return buf;
+  };
+  const logoBuf = makeRgba(240, 240, (x, y) => x >= 20 && x <= 220 && y >= 95 && y <= 135);
+  assert.equal(isLogoOrBannerImage(logoBuf, 240, 240).isLogo, true);
+  const packBuf = makeRgba(240, 240, (x, y) => x >= 60 && x <= 180 && y >= 25 && y <= 215);
+  assert.equal(isLogoOrBannerImage(packBuf, 240, 240).isLogo, false);
+
+  // 2) buildVtexSearchQueries gera 2ª query enxuta quando a query expandida é longa
+  const queries = buildVtexSearchQueries('QUATREE SUPREME GATO CASTRADO SALMAO BAT. DOCE 3KG');
+  assert.equal(queries.length, 2);
+  assert.ok(queries[1].split(' ').length <= 6);
+
+  // 3) checkPhotoCompatibility aceita tolerância 2% (1kg vs 1,01kg) e multipack (10x1,01)
+  assert.equal(checkPhotoCompatibility('QUATREE SUPREME GATO CASTRADO 10,1KG (10x1,01)', 'Ração Quatree 1kg').status, 'ok');
+  assert.equal(checkPhotoCompatibility('HOT CAT PEIXE 10,1KG', 'Ração Hot Cat Peixe 10 kg').status, 'ok');
+
+  // 4) selectVtexSku aceita linha iniciando por tipo genérico ("BIFINHO") e produto de SKU único sem peso no título
+  const singleSku = [{
+    productName: 'Snack GranPlus Bifinho Frango Assado',
+    brand: 'GranPlus',
+    items: [{
+      ean: '7896048909999',
+      name: 'Unidade',
+      nameComplete: 'Snack GranPlus Bifinho Frango Assado',
+      images: [{ imageUrl: 'https://cobasi.vteximg.com.br/arquivos/ids/999/bifinho-1.jpg' }],
+    }],
+  }];
+  assert.ok(selectVtexSku(singleSku, { erpDesc: 'BIFINHO GRANPLUS FRANGO ASSADO 60G' }));
+
+  // 5) Novas lojas pet e CDNs brasileiras na allowlist anti-SSRF
+  for (const u of [
+    'https://www.mercadolivre.com.br/snack-quatree/up/MLBU123',
+    'https://www.petcaesecia.com.br/gatos/racao-hot-cat',
+    'https://www.petcenterexpress.com.br/snack-quatree',
+    'https://www.yespetstore.com.br/petisco-quatree',
+    'https://www.ipirangamg.com.br/quatree-hot-dog',
+    'https://cdn.awsli.com.br/600x450/123/produto.jpg',
+    'https://images.tcdn.com.br/img/img_prod/123/produto.jpg',
+    'https://dcdn-us.mitiendanube.com/stores/001/products/foto.webp',
+    'https://cdn.fbitsstatic.net/img/p/foto.jpg',
+    'https://loja.magazord.com.br/img/foto.jpg',
+  ]) {
+    assert.equal(validateProxyImageUrl(u).ok, true, `Deveria aceitar ${u}`);
+  }
+
+  // 6) Múltiplas URLs de fallback na mesma linha colada
+  const multi = parseBatchFichaLines(
+    '013016-8\t7898256304101\tQUATREE MIAOW ATUM E SALMAO 56G\thttps://www.lupipet.com.br/p1\thttps://www.petcaesecia.com.br/p2'
+  );
+  assert.equal(multi.length, 1);
+  assert.deepEqual(multi[0].photoPageUrls, [
+    'https://www.lupipet.com.br/p1',
+    'https://www.petcaesecia.com.br/p2',
+  ]);
 });

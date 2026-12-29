@@ -86,13 +86,13 @@ export function parseWeightInfo(text) {
   };
   if (!s) return empty;
 
-  // 1. Multipack: ex. "10x1KG", "15 x 85g", "5X2,5KG", "11x700gr"
-  const multiMatch = s.match(/\b(\d{1,3})\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)\b/i);
+  // 1. Multipack: ex. "10x1KG", "15 x 85g", "5X2,5KG", "11x700gr", "10,1KG (10x1,01)"
+  const multiMatch = s.match(/\b(\d{1,3})\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|lt|l)?\b/i);
   if (multiMatch) {
     const packCount = parseInt(multiMatch[1], 10);
     const val = parseNumber(multiMatch[2]);
-    const unit = multiMatch[3];
-    if (packCount > 0 && val > 0) {
+    const unit = multiMatch[3] || (val > 0 && val <= 30 ? 'kg' : 'g');
+    if (packCount > 0 && val > 0 && (multiMatch[3] || /\(\s*\d{1,3}\s*[x×]\s*\d/.test(s))) {
       return {
         hasWeight: true,
         isMultipack: true,
@@ -157,7 +157,8 @@ export function parseWeightInfo(text) {
 function weightsClose(a, b) {
   if (!a || !b) return false;
   const diff = Math.abs(a - b);
-  return diff <= Math.max(5, Math.round(Math.max(a, b) * 0.005));
+  // Tolerância de 2% (ex.: 1kg vs 1,01kg e 10kg vs 10,1kg)
+  return diff <= Math.max(20, Math.round(Math.max(a, b) * 0.02));
 }
 
 function extractVariantSignals(text) {

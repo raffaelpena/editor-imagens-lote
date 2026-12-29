@@ -218,13 +218,38 @@ export async function readZipEntries(input) {
 }
 
 /**
- * Mescla entradas de um ZIP base com novas imagens sem sobrescrever nomes já existentes no ZIP base.
+ * Mescla entradas de um ZIP base com novas imagens.
+ * - preferNew = false (padrão): mantém as fotos do ZIP base e só acrescenta nomes novos.
+ * - preferNew = true: novas fotos da Ficha têm prioridade (substituem logos/fotos antigas de mesmo COD_SIG no ZIP base).
  */
-export function mergeZipEntries(baseEntries = [], newEntries = []) {
+export function mergeZipEntries(baseEntries = [], newEntries = [], { preferNew = false } = {}) {
   const seen = new Set();
   const entries = [];
   let baseCount = 0;
   let addedCount = 0;
+  let replacedCount = 0;
+
+  if (preferNew) {
+    const baseNames = new Set(baseEntries.filter((e) => e?.name).map((e) => e.name.toLowerCase()));
+    for (const entry of newEntries) {
+      if (!entry?.name || !entry?.data) continue;
+      const key = entry.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ name: entry.name, data: entry.data });
+      if (baseNames.has(key)) replacedCount++;
+      else addedCount++;
+    }
+    for (const entry of baseEntries) {
+      if (!entry?.name || !entry?.data) continue;
+      const key = entry.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ name: entry.name, data: entry.data });
+      baseCount++;
+    }
+    return { entries, baseCount, addedCount, replacedCount };
+  }
 
   for (const entry of baseEntries) {
     if (!entry?.name || !entry?.data) continue;
@@ -244,5 +269,5 @@ export function mergeZipEntries(baseEntries = [], newEntries = []) {
     addedCount++;
   }
 
-  return { entries, baseCount, addedCount };
+  return { entries, baseCount, addedCount, replacedCount };
 }
